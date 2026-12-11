@@ -17,6 +17,7 @@ services:
       - ./server.mjs:/app/server.mjs:ro
       - ./faraz.mjs:/app/faraz.mjs:ro
       - ./index.html:/app/index.html:ro
+      - ./leaflet:/app/leaflet:ro
       - food_data:/data
 volumes:
   food_data:

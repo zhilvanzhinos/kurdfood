@@ -78,6 +78,29 @@ try {
   await post("shop", { ...shop, key, mode: "fixed" });
   await post("renew", { id, key });
   assert.ok((await post("history", { key })).length >= 10);
+  const pin = { lat: 36.249, lng: 46.273 };
+  const zone = { ...pin, name: "محله نمونه", radius: 1000, fee: 40 };
+  await post("shop", { ...shop, key, zones: [{ ...zone, radius: -1 }] }, 400);
+  await post("shop", {
+    ...shop,
+    key,
+    zones: [zone, { ...zone, fee: 20, radius: 500 }],
+  });
+  assert.equal((await post("quote", { shop: id, pin })).fee, 20);
+  assert.equal(
+    (await post("quote", { shop: id, pin: { ...pin, lat: 36.256 } })).fee,
+    40,
+  );
+  const outside = { ...pin, lat: 36.28 };
+  assert.ok((await post("quote", { shop: id, pin: outside })).outside);
+  await post("buy", { ...order, pin: outside }, 400);
+  await post("buy", order, 400);
+  await post("buy", { ...order, pin, fee: 10 }, 400);
+  await post("buy", { ...order, pin, total: 120 });
+  assert.equal(
+    (await post("vendor", { token })).orders[0].shipping.zone,
+    zone.name,
+  );
   await post("logout", { token });
   await post("me", { token }, 400);
   console.log("Integration passed");

@@ -41,10 +41,10 @@ function save(kind, obj, actor) {
     throw e;
   }
 }
-const version = "0.2.0";
+const version = "0.3.0";
 save(
   "release",
-  { id: version, notes: "ورود فراز، پنل فروشنده، نظرات، اشتراک و حساب مشتری" },
+  { id: version, notes: "نقشه سقز، محدوده‌های محله‌ای و کرایه مقصد" },
   "system",
 );
 function check(ok) {
@@ -57,6 +57,47 @@ function str(v, max = 100) {
 function amount(n, max = 1e9) {
   check(Number.isSafeInteger(n) && n >= 0 && n <= max);
   return n;
+}
+function point(p) {
+  check(
+    Number.isFinite(p?.lat) &&
+      Number.isFinite(p?.lng) &&
+      Math.abs(p.lat) <= 90 &&
+      Math.abs(p.lng) <= 180,
+  );
+  return { lat: p.lat, lng: p.lng };
+}
+function zones(v) {
+  check(Array.isArray(v) && v.length <= 50);
+  return v.map((z) => {
+    const center = point(z);
+    check(amount(z.radius, 50000) >= 50);
+    return {
+      ...center,
+      name: str(z.name, 60),
+      radius: z.radius,
+      fee: amount(z.fee),
+    };
+  });
+}
+function quote(shop, destination) {
+  const pin = destination == null ? null : point(destination);
+  if (!shop.zones?.length) return { fee: shop.delivery, pin, zone: null };
+  check(pin);
+  const rad = Math.PI / 180;
+  const matches = shop.zones
+    .filter((z) => {
+      const h =
+        Math.sin(((pin.lat - z.lat) * rad) / 2) ** 2 +
+        Math.cos(pin.lat * rad) *
+          Math.cos(z.lat * rad) *
+          Math.sin(((pin.lng - z.lng) * rad) / 2) ** 2;
+      return 12742000 * Math.asin(Math.sqrt(Math.min(1, h))) <= z.radius;
+    })
+    .sort((a, b) => a.fee - b.fee);
+  return matches.length
+    ? { fee: matches[0].fee, zone: matches[0].name, pin }
+    : null;
 }
 function active(s) {
   return (
@@ -144,21 +185,29 @@ function api(path, b, ip) {
     };
   }
 
+  if (path === "/quote") {
+    const shop = get("shop", str(b.shop));
+    check(active(shop));
+    return quote(shop, b.pin) || { outside: true };
+  }
   if (path === "/menu")
     return list("shop")
       .filter(active)
-      .map(({ id, name, items, delivery, minutes, category, image }) => ({
-        id,
-        name,
-        items,
-        delivery,
-        minutes,
-        category,
-        image,
-        reviews: list("review")
-          .filter((x) => x.shop === id)
-          .map(({ stars, text }) => ({ stars, text })),
-      }));
+      .map(
+        ({ id, name, items, delivery, zones, minutes, category, image }) => ({
+          id,
+          name,
+          items,
+          delivery,
+          zones,
+          minutes,
+          category,
+          image,
+          reviews: list("review")
+            .filter((x) => x.shop === id)
+            .map(({ stars, text }) => ({ stars, text })),
+        }),
+      );
   if (path === "/track") {
     const o = get("order", str(b.id));
     check(o);
@@ -176,11 +225,13 @@ function api(path, b, ip) {
     const items = s.items
       .map((x, i) => ({ ...x, qty: amount(b.qty[i], 30) }))
       .filter((x) => x.qty);
+    const shipping = quote(s, b.pin);
+    check(shipping);
     const subtotal = items.reduce((a, x) => a + x.price * x.qty, 0);
     check(
       items.every((x) => !x.sold) &&
         subtotal > 0 &&
-        subtotal + s.delivery === b.total &&
+        subtotal + shipping.fee === b.total &&
         /^09[0-9]{9}$/.test(b.phone) &&
         typeof b.phone === "string",
     );
@@ -199,6 +250,7 @@ function api(path, b, ip) {
         shopId: s.id,
         items,
         subtotal,
+        shipping,
         total: b.total,
         commission,
         address: str(b.address, 400),
@@ -284,6 +336,7 @@ function api(path, b, ip) {
         name: str(b.name),
         open: b.open === true,
         delivery: amount(b.delivery),
+        zones: zones(b.zones ?? old?.zones ?? []),
         mode: b.mode,
         rate: amount(b.rate, 100),
         fee: amount(b.fee),
@@ -321,8 +374,18 @@ export const server = http
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; img-src 'self' https:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+      "default-src 'self'; img-src 'self' https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
     );
+    if (
+      req.method === "GET" &&
+      ["/leaflet/leaflet.js", "/leaflet/leaflet.css"].includes(req.url)
+    ) {
+      res.setHeader(
+        "Content-Type",
+        req.url.endsWith(".js") ? "application/javascript" : "text/css",
+      );
+      return res.end(readFileSync(req.url.slice(1)));
+    }
     if (req.method === "GET" && req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       return res.end(html);

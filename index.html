@@ -4,7 +4,24 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>کوردفود سقز</title>
+  <link rel="stylesheet" href="/leaflet/leaflet.css" />
+  <script src="/leaflet/leaflet.js"></script>
   <style>
+    .geo {
+      height: 310px;
+      direction: ltr;
+      border-radius: 16px;
+      margin: 12px 0;
+    }
+    .geo img {
+      border-radius: 0;
+      object-fit: fill;
+    }
+    #fare {
+      display: block;
+      margin: 12px 0;
+    }
+
     * {
       box-sizing: border-box;
     }
@@ -244,7 +261,9 @@
                 " دقیقه</small><h3>" +
                 esc(x.name) +
                 "</h3>ارسال " +
-                money(x.delivery) +
+                (x.zones?.length
+                  ? "از " + money(Math.min(...x.zones.map((z) => z.fee)))
+                  : money(x.delivery)) +
                 '<hr><button onclick="menu(' +
                 i +
                 ')">مشاهده منو</button></article>'
@@ -298,18 +317,169 @@
         (profile?.addresses || [])
           .map((a) => '<option value="' + esc(a) + '">')
           .join("") +
-        "</datalist><p>ارسال " +
-        money(s.delivery) +
-        '</p><button class="on" disabled id="pay">سبد خالی</button></form>';
+        '</datalist><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><b id="fare"></b><button class="on" disabled id="pay">سبد خالی</button></form>';
+      checkoutMap();
     }
+    let pin = null,
+      fee = null,
+      requestId = 0,
+      zoneDraft = [];
+    function mapBox(id, zones, onPick) {
+      const map = L.map(id, { scrollWheelZoom: false }).setView(
+        [36.249, 46.273],
+        13,
+      );
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution:
+          '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      }).addTo(map);
+      const layer = L.featureGroup().addTo(map);
+      function draw() {
+        layer.clearLayers();
+        for (const z of zones)
+          L.circle([z.lat, z.lng], {
+            radius: z.radius,
+            color: "#da0068",
+            weight: 2,
+            fillOpacity: 0.09,
+            interactive: false,
+          }).addTo(layer);
+      }
+      draw();
+      if (zones.length)
+        map.fitBounds(layer.getBounds(), { padding: [15, 15], maxZoom: 15 });
+      let mark;
+      function pick({ lat, lng }) {
+        if (mark) mark.remove();
+        mark = L.circleMarker([lat, lng], {
+          radius: 9,
+          color: "white",
+          fillColor: "#242342",
+          weight: 3,
+          fillOpacity: 1,
+        }).addTo(map);
+        onPick({ lat, lng });
+      }
+      map.on("click", (e) => pick(e.latlng));
+      return {
+        draw,
+        locate() {
+          navigator.geolocation?.getCurrentPosition(
+            ({ coords: c }) => {
+              map.setView([c.latitude, c.longitude], 16);
+              pick({ lat: c.latitude, lng: c.longitude });
+            },
+            () => alert("موقعیت در دسترس نیست. روی نقشه بزنید."),
+          );
+        },
+      };
+    }
+    function updateBill() {
+      el("pay").disabled = fee === null || !q.some(Boolean);
+      el("pay").textContent = !q.some(Boolean)
+        ? "سبد خالی"
+        : fee === null
+          ? "مقصد معتبر انتخاب کنید"
+          : "ثبت سفارش • " + money(total());
+    }
+    function checkoutMap() {
+      pin = null;
+      requestId++;
+      const box = el("destination");
+      fee = s.zones?.length ? null : s.delivery;
+      el("fare").textContent =
+        fee === null
+          ? "مقصد را داخل یکی از محدوده‌ها انتخاب کنید"
+          : "کرایه ثابت " + money(fee) + " تومان";
+      const picker = mapBox("destination", s.zones || [], async (p) => {
+        if (box !== el("destination")) return;
+        const id = ++requestId;
+        pin = p;
+        fee = null;
+        updateBill();
+        el("fare").textContent = "محاسبه کرایه…";
+        try {
+          const result = await api("quote", { shop: s.id, pin });
+          if (id !== requestId || box !== el("destination")) return;
+          fee = result.fee ?? null;
+          el("fare").textContent = result.outside
+            ? "مقصد خارج از محدوده ارسال است"
+            : (result.zone || "ارسال") + " • " + money(fee) + " تومان";
+          updateBill();
+        } catch (e) {
+          if (box === el("destination"))
+            el("fare").textContent =
+              "خطا در محاسبه، مقصد را دوباره انتخاب کنید";
+        }
+      });
+      el("locate").onclick = picker.locate;
+    }
+    function editZones(f, x) {
+      zoneDraft = [...(x.zones || [])];
+      f.querySelector("button.on").insertAdjacentHTML(
+        "beforebegin",
+        '<section><h3>محدوده‌های ارسال سقز</h3>مرکز محله را روی نقشه بزنید. بدون محدوده، کرایه ثابت اعمال می‌شود. در هم‌پوشانی، کرایه کمتر محاسبه می‌شود.<div class="geo" id="areas"></div><small id="center">مرکز انتخاب نشده</small><input id="district" maxlength="60" placeholder="نام محله"><label>شعاع به متر<input id="radius" type="number" value="1000"></label><label>کرایه به تومان<input id="cost" type="number" value="0"></label><button type="button" id="addZone">افزودن محدوده</button><div id="zoneList"></div></section>',
+      );
+      let center;
+      const map = mapBox("areas", zoneDraft, (p) => {
+        center = p;
+        el("center").textContent = p.lat.toFixed(5) + " , " + p.lng.toFixed(5);
+      });
+      function render() {
+        map.draw();
+        el("zoneList").innerHTML = zoneDraft
+          .map(
+            (z, i) =>
+              "<div>" +
+              esc(z.name) +
+              " • " +
+              money(z.radius) +
+              " متر • " +
+              money(z.fee) +
+              ' تومان <button type="button" data-index="' +
+              i +
+              '">حذف</button></div>',
+          )
+          .join("");
+      }
+      el("zoneList").onclick = (e) => {
+        if (e.target.dataset.index !== undefined) {
+          zoneDraft.splice(+e.target.dataset.index, 1);
+          render();
+        }
+      };
+      el("addZone").onclick = () => {
+        const radius = el("radius").valueAsNumber,
+          fee = el("cost").valueAsNumber,
+          name = el("district").value.trim();
+        if (
+          !center ||
+          !name ||
+          !Number.isInteger(radius) ||
+          radius < 50 ||
+          radius > 50000 ||
+          !Number.isInteger(fee) ||
+          fee < 0 ||
+          zoneDraft.length >= 50
+        )
+          return alert(
+            "مرکز، نام، شعاع ۵۰ تا ۵۰٬۰۰۰ متر و کرایه را بررسی کنید. حداکثر ۵۰ محدوده مجاز است.",
+          );
+        zoneDraft.push({ ...center, radius, fee, name });
+        el("district").value = "";
+        render();
+      };
+      render();
+    }
+
     function total() {
-      return s.delivery + q.reduce((a, n, i) => a + n * s.items[i].price, 0);
+      return fee + q.reduce((a, n, i) => a + n * s.items[i].price, 0);
     }
     function change(j, n) {
       q[j] = Math.min(30, Math.max(0, q[j] + n));
       el("q" + j).textContent = money(q[j]);
-      el("pay").disabled = !q.some(Boolean);
-      el("pay").textContent = "ثبت سفارش • " + money(total());
+      updateBill();
     }
     async function buy(form) {
       if (!token) return account();
@@ -318,6 +488,7 @@
       try {
         const o = await api("buy", {
           shop: s.id,
+          pin,
           qty: q,
           total: total(),
           phone: el("phone").value,
@@ -328,7 +499,7 @@
           o.id +
           '</p><button onclick="home()">بازگشت</button></section>';
       } finally {
-        btn.disabled = false;
+        if (btn === el("pay")) updateBill();
       }
     }
     async function admin(v = false) {
@@ -402,6 +573,20 @@
               o.phone +
               " • " +
               esc(o.address) +
+              (o.shipping
+                ? "<br>" +
+                  esc(o.shipping.zone || "ارسال") +
+                  " • " +
+                  money(o.shipping.fee) +
+                  " تومان" +
+                  (o.shipping.pin
+                    ? '<a target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/?mlat=' +
+                      o.shipping.pin.lat +
+                      "&mlon=" +
+                      o.shipping.pin.lng +
+                      '"> مشاهده مقصد </a>'
+                    : "")
+                : "") +
               "<br>جمع " +
               money(o.total) +
               " • کمیسیون در صورت تحویل " +
@@ -515,6 +700,7 @@
         (x.open ? "checked" : "") +
         '> فعال</label><button class="on">ذخیره</button></form>';
       const f = el("shop");
+      editZones(f, x);
       f.elements.image.required = false;
       if (vendor)
         for (const k of ["mode", "rate", "fee"]) f.elements[k].disabled = true;
@@ -558,6 +744,7 @@
           rate: +b.rate,
           fee: +b.fee,
           delivery: +b.delivery,
+          zones: zoneDraft,
           items: b.items
             .trim()
             .split("\n")
