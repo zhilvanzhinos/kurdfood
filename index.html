@@ -180,6 +180,7 @@
     ><button aria-label="تغییر پوسته" onclick="toggleTheme()">◐</button>
     <button onclick="home()">سفارش غذا</button
     ><button onclick="admin()">مدیریت</button
+    ><button id="notify" hidden onclick="inbox()">اعلان‌ها</button
     ><button onclick="account()">حساب من و فروشگاه</button>
   </header>
   <main id="app"></main>
@@ -238,6 +239,8 @@
       if (el("gpsStatus")) el("gpsStatus").textContent = "اشتراک متوقف است";
     }
     function stopViews() {
+      messageEpoch++;
+      clearInterval(chatTimer);
       stopGPS();
       clearInterval(liveTimer);
     }
@@ -553,6 +556,7 @@
         api("catalog"),
       ]);
       await storefront();
+      countInbox();
     }
     function courierName(v) {
       return v === "platform"
@@ -615,8 +619,15 @@
           .join("") +
         '</section><form onsubmit="event.preventDefault();buy(this)"><input readonly value="' +
         (me?.phone || "") +
-        '" id="phone"  placeholder="موبایل مثل 09123456789" pattern="09[0-9]{9}"><input required maxlength="400" id="address" list="addresses"  placeholder="نشانی کامل در سقز"><datalist id="addresses">' +
-        (profile?.addresses || [])
+        '" id="phone"  placeholder="موبایل مثل 09123456789" pattern="09[0-9]{9}"><input required maxlength="400" id="address" list="addresses"  placeholder="نشانی کامل در ' +
+        esc(s.city) +
+        '"><datalist id="addresses">' +
+        [
+          ...(profile?.addresses || []),
+          ...(region(s.city)?.neighborhoods || []).map(
+            (n) => s.city + "، " + n + "، ",
+          ),
+        ]
           .map((a) => '<option value="' + esc(a) + '">')
           .join("") +
         "</datalist><p>ارسال با " +
@@ -679,8 +690,8 @@
           poi: true,
           traffic: false,
           scrollWheelZoom: false,
-          center: [36.249, 46.273],
-          zoom: 13,
+          center: mapCenter(id),
+          zoom: mapCenter(id)[0] === 32.42 ? 5 : 13,
         });
       } catch {
         return unavailable();
@@ -791,7 +802,7 @@
       zoneDraft = [...(x.zones || [])];
       f.querySelector("button.on").insertAdjacentHTML(
         "beforebegin",
-        '<section><h3>محدوده‌های ارسال سقز</h3>مرکز محله را روی نقشه بزنید. بدون محدوده، کرایه ثابت اعمال می‌شود. در هم‌پوشانی، کرایه کمتر محاسبه می‌شود.<div class="geo" id="areas"></div><small id="center">مرکز انتخاب نشده</small><input id="district" maxlength="60" placeholder="نام محله"><label>شعاع به متر<input id="radius" type="number" value="1000"></label><label>کرایه به تومان<input id="cost" type="number" value="0"></label><button type="button" id="addZone">افزودن محدوده</button><div id="zoneList"></div></section>',
+        '<section><h3>محدوده‌های ارسال فروشگاه</h3>مرکز محله را روی نقشه بزنید. بدون محدوده، کرایه ثابت اعمال می‌شود. در هم‌پوشانی، کرایه کمتر محاسبه می‌شود.<div class="geo" id="areas"></div><small id="center">مرکز انتخاب نشده</small><input id="district" maxlength="60" placeholder="نام محله"><label>شعاع به متر<input id="radius" type="number" value="1000"></label><label>کرایه به تومان<input id="cost" type="number" value="0"></label><button type="button" id="addZone">افزودن محدوده</button><div id="zoneList"></div></section>',
       );
       let center;
       const map = mapBox("areas", zoneDraft, (p) => {
@@ -866,6 +877,7 @@
       try {
         const o = await api("buy", {
           shop: s.id,
+          city: s.city,
           courier: s.courier,
           pin,
           qty: q,
@@ -944,6 +956,14 @@
           );
       }
       dashboard(v);
+      countInbox();
+      app
+        .querySelector("section")
+        .insertAdjacentHTML(
+          "afterbegin",
+          '<button onclick="threads()">پیام‌ها و تیکت‌ها</button>' +
+            (!v ? '<button onclick="regions()">مدیریت شهرها</button>' : ""),
+        );
       app
         .querySelector("section")
         .insertAdjacentHTML(
@@ -995,6 +1015,11 @@
               " • " +
               paymentText(o) +
               "</b><br>" +
+              (vendor || !data.shops.find((x) => x.id === o.shopId)?.owner
+                ? '<button data-id="' +
+                  o.id +
+                  '" onclick="orderChat(this.dataset.id)">پیام به مشتری</button>'
+                : "") +
               new Date(o.at).toLocaleString("fa-IR") +
               "<br>" +
               o.items.map((x) => esc(x.name) + " × " + x.qty).join("، ") +
@@ -1269,12 +1294,14 @@
         };
         return;
       }
+      if (!siteInfo) siteInfo = await api("site");
       await refresh();
+      countInbox();
       shops = await api("menu");
       app.innerHTML =
         "<section>" +
         me.phone +
-        ' <button onclick="logout()">خروج</button><button onclick="reservations(true)">رزروهای من</button><button onclick="club()">باشگاه و دعوت</button><button onclick="wallet()">کیف پول</button><button onclick="drivers()">پنل پیک</button><button id="vendor">' +
+        ' <button onclick="logout()">خروج</button><button onclick="threads()">پیام‌ها و تیکت‌ها</button><button onclick="inbox()">اعلان‌ها</button><button onclick="reservations(true)">رزروهای من</button><button onclick="club()">باشگاه و دعوت</button><button onclick="wallet()">کیف پول</button><button onclick="drivers()">پنل پیک</button><button id="vendor">' +
         (me.shops.length ? "پنل رستوران" : "ثبت رستوران") +
         '</button><h3>نشانی‌ها</h3><textarea style="width:100%" rows=3 id="addr" placeholder="هر خط یک نشانی">' +
         esc(profile.addresses.join("\n")) +
@@ -1300,6 +1327,9 @@
               o.status +
               " • " +
               paymentText(o) +
+              '<button data-id="' +
+              o.id +
+              '" onclick="orderChat(this.dataset.id)">پیام به رستوران</button>' +
               (o.driver && o.status === "ارسال"
                 ? '<button onclick="live(' + i + ')">موقعیت پیک</button>'
                 : "") +
@@ -1332,7 +1362,7 @@
         }
         let name = prompt("نام رستوران");
         if (name) {
-          await api("register", { name });
+          await api("register", { name, city });
           account();
         }
       };
@@ -1346,6 +1376,7 @@
       }
     }
   </script>
+  <script src="/design/connect.js"></script>
   <script src="/design/events.js"></script>
   <script src="/design/ui.js"></script>
   <script>

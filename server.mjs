@@ -36,6 +36,7 @@ function save(kind, obj, actor) {
     db.prepare(
       "INSERT INTO history(actor,kind,id,previous,current) VALUES(?,?,?,?,?)",
     ).run(actor, kind, obj.id, audit(old), audit(obj));
+    alerts(kind, obj, old);
     if (kind === "order") award(obj);
     if (!outer) db.exec("COMMIT");
     if (kind === "order" && old?.status !== obj.status) {
@@ -147,6 +148,8 @@ function changeSettings(b) {
   return settings();
 }
 function audit(v) {
+  if (v?.thread && v?.sender)
+    return JSON.stringify({ id: v.id, thread: v.thread, at: v.at });
   if (!v?.encrypted) return JSON.stringify(v);
   const { encrypted, ...safe } = v;
   return JSON.stringify({ ...safe, token: "محفوظ" });
@@ -157,10 +160,13 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.7.0";
+const version = "0.8.0";
 save(
   "release",
-  { id: version, notes: "رزرو، تولد، برنامه هفتگی، تبلیغات و باشگاه" },
+  {
+    id: version,
+    notes: "مدیریت شهرها، پشتیبانی، گفت‌وگوی سفارش و اعلان داخلی",
+  },
   "system",
 );
 function check(ok) {
@@ -218,6 +224,7 @@ function quote(shop, destination) {
 function listed(s) {
   return (
     s &&
+    serving(s.city || "سقز") &&
     s.approved !== false &&
     s.items.length > 0 &&
     (s.mode !== "fixed" || !s.expires || Date.parse(s.expires) > Date.now())
@@ -941,9 +948,231 @@ setInterval(() => {
     }
 }, 60000).unref();
 
+db.exec(`CREATE TABLE IF NOT EXISTS inbox(seq INTEGER PRIMARY KEY,recipient TEXT NOT NULL,body TEXT NOT NULL,thread TEXT,created INTEGER NOT NULL,seen INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS recipient_idx ON inbox(recipient,seq);
+CREATE INDEX IF NOT EXISTS messages_idx ON records(json_extract(data,'$.thread')) WHERE kind='message';`);
+function alertUser(recipient, body, thread = null) {
+  if (recipient)
+    db.prepare(
+      "INSERT INTO inbox(recipient,body,thread,created) VALUES(?,?,?,?)",
+    ).run(recipient, body, thread, Date.now());
+}
+function alerts(kind, x, old) {
+  if (kind === "order") {
+    if (old?.status !== x.status) {
+      alertUser(x.phone, x.shop + " • سفارش " + x.status);
+      alertUser(
+        get("shop", x.shopId)?.owner || "admin",
+        x.shop + " • سفارش " + x.status,
+      );
+      if (x.courier === "platform" && x.status === "تأیید")
+        alertUser("admin", "نیاز به پیک • " + x.shop);
+      if (x.driver) alertUser(x.driver, x.shop + " • سفارش " + x.status);
+    }
+    if (x.driver !== old?.driver) {
+      alertUser(x.driver, "سفارش جدید برای ارسال • " + x.shop);
+      alertUser(old?.driver, "تغییر پیک سفارش • " + x.shop);
+    }
+  }
+  if (kind === "booking") {
+    alertUser(x.phone, x.restaurant + " • رزرو " + x.title + " • " + x.status);
+    alertUser(
+      get("shop", x.shop)?.owner || "admin",
+      "رزرو " + x.title + " • " + x.status,
+    );
+  }
+  if (kind === "withdrawal") alertUser(x.phone, "برداشت • " + x.state);
+  if (kind === "charge") alertUser(x.phone, "شارژ کیف پول تأیید شد");
+  if (kind === "driver" && old?.approved !== x.approved)
+    alertUser(x.id, x.approved ? "حساب پیک تأیید شد" : "حساب پیک فعال نیست");
+  if (kind === "shop" && x.owner && old?.approved !== x.approved)
+    alertUser(
+      x.owner,
+      x.name + (x.approved ? " تأیید شد" : " در انتظار تأیید"),
+    );
+}
+function cityConfig(name) {
+  return (
+    get("region", name) || {
+      id: name,
+      paused: false,
+      center: name === "سقز" ? { lat: 36.249, lng: 46.273 } : null,
+      neighborhoods: [],
+    }
+  );
+}
+function serving(name) {
+  return site().cities.includes(name) && !cityConfig(name).paused;
+}
+function orderCity(o) {
+  return o.city || get("shop", o.shopId)?.city || "سقز";
+}
+function connectApi(path, b, user, admin) {
+  const actor = admin ? "admin" : user;
+  if (path === "/regions") {
+    check(admin);
+    const stores = list("shop"),
+      orders = list("order");
+    return site().cities.map((c) => {
+      const completed = orders.filter(
+        (o) => orderCity(o) === c && o.status === "تحویل",
+      );
+      return {
+        ...cityConfig(c),
+        stores: stores.filter((x) => (x.city || "سقز") === c).length,
+        orders: completed.length,
+        sales: completed.reduce((sum, o) => sum + o.subtotal, 0),
+      };
+    });
+  }
+  if (path === "/regionSave") {
+    check(admin);
+    const name = str(b.name, 60),
+      current = site();
+    check(Array.isArray(b.neighborhoods) && b.neighborhoods.length <= 100);
+    const region = {
+      id: name,
+      paused: b.paused === true,
+      center: b.center ? point(b.center) : null,
+      neighborhoods: [...new Set(b.neighborhoods.map((x) => str(x, 60)))],
+    };
+    if (!current.cities.includes(name)) {
+      check(current.cities.length < 50);
+      save(
+        "site",
+        { ...current, id: "main", cities: [...current.cities, name] },
+        "admin",
+      );
+    }
+    save("region", region, "admin");
+    return true;
+  }
+  if (
+    !["/inbox", "/seen", "/threads", "/thread", "/send", "/resolve"].includes(
+      path,
+    )
+  )
+    return;
+  check(actor);
+  if (path === "/inbox") {
+    const count = db
+      .prepare("SELECT COUNT(*) AS n FROM inbox WHERE recipient=? AND seen=0")
+      .get(actor).n;
+    return {
+      count,
+      items: b.countOnly
+        ? []
+        : db
+            .prepare(
+              "SELECT seq,body,thread,created,seen FROM inbox WHERE recipient=? ORDER BY seq DESC LIMIT 100",
+            )
+            .all(actor),
+    };
+  }
+  if (path === "/seen") {
+    db.prepare("UPDATE inbox SET seen=1 WHERE recipient=? AND seq<=?").run(
+      actor,
+      amount(b.seq, Number.MAX_SAFE_INTEGER),
+    );
+    return true;
+  }
+  const allowed = (t) => t && (actor === t.customer || actor === t.peer);
+  if (path === "/threads")
+    return list("thread")
+      .filter(allowed)
+      .sort((a, b) => b.updated - a.updated);
+  let t = b.id ? get("thread", str(b.id)) : null;
+  if (path === "/send" && !b.id) {
+    if (b.order) {
+      const o = get("order", str(b.order));
+      check(o);
+      const peer = get("shop", o.shopId)?.owner || "admin";
+      check(o.phone === actor || actor === peer);
+      t = get("thread", o.id) || {
+        id: o.id,
+        customer: o.phone,
+        peer,
+        order: o.id,
+        title: o.shop + " • " + o.id.slice(0, 8),
+        city: orderCity(o),
+        state: "باز",
+      };
+    } else {
+      check(user && !admin && site().cities.includes(b.city));
+      t = {
+        id: randomUUID(),
+        customer: user,
+        peer: "admin",
+        title: str(b.title, 90),
+        city: b.city,
+        state: "باز",
+      };
+    }
+  }
+  check(allowed(t));
+  if (path === "/thread") {
+    const messages = db
+      .prepare(
+        "SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.thread')=? ORDER BY rowid",
+      )
+      .all(t.id)
+      .map((r) => JSON.parse(r.data));
+    db.prepare("UPDATE inbox SET seen=1 WHERE recipient=? AND thread=?").run(
+      actor,
+      t.id,
+    );
+    return {
+      thread: t,
+      messages: messages.map((m) => ({
+        id: m.id,
+        body: m.body,
+        at: m.at,
+        mine: m.sender === actor,
+        label:
+          m.sender === t.customer ? "مشتری" : t.order ? "رستوران" : "پشتیبانی",
+      })),
+    };
+  }
+  const peer = actor === t.customer ? t.peer : t.customer;
+  const now = Date.now();
+  const message = path === "/send" ? str(b.body, 1500) : null;
+  if (message) check(t.state !== "بسته");
+  else check(!t.order && typeof b.closed === "boolean");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (message)
+      save(
+        "message",
+        {
+          id: randomUUID(),
+          thread: t.id,
+          sender: actor,
+          body: message,
+          at: now,
+        },
+        actor,
+      );
+    const state = message
+      ? actor === t.customer
+        ? "منتظر پاسخ"
+        : "پاسخ داده شد"
+      : b.closed
+        ? "بسته"
+        : "باز";
+    save("thread", { ...t, state, updated: now }, actor);
+    alertUser(peer, (message ? "پیام جدید • " : state + " • ") + t.title, t.id);
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+  return { id: t.id };
+}
+
 function api(path, b, ip) {
   check(b && typeof b === "object" && !Array.isArray(b));
-  if (path === "/site") return site();
+  if (path === "/site")
+    return { ...site(), regions: site().cities.map(cityConfig) };
   if (path === "/logout") return auth(path, b, ip);
   if (["/otp", "/verify"].includes(path)) {
     if (typeof b.phone === "string" && get("member", b.phone)?.blocked)
@@ -1008,11 +1237,12 @@ function api(path, b, ip) {
     return true;
   }
   if (path === "/register") {
-    check(user && !mine().length);
+    check(user && !mine().length && serving(b.city || "سقز"));
     save(
       "shop",
       {
         owner: user,
+        city: b.city || "سقز",
         id: randomUUID(),
         approved: false,
         name: str(b.name),
@@ -1094,6 +1324,7 @@ function api(path, b, ip) {
       user &&
         user === b.phone &&
         active(s) &&
+        (!b.city || b.city === (s.city || "سقز")) &&
         Array.isArray(b.qty) &&
         b.qty.length === s.items.length,
     );
@@ -1122,6 +1353,7 @@ function api(path, b, ip) {
       at,
       shop: s.name,
       shopId: s.id,
+      city: s.city || "سقز",
       items,
       subtotal,
       courier,
@@ -1161,6 +1393,8 @@ function api(path, b, ip) {
   const a = Buffer.from(String(b.key || "")),
     k = Buffer.from(key);
   const admin = a.length === k.length && timingSafeEqual(a, k);
+  const connected = connectApi(path, b, user, admin);
+  if (connected !== undefined) return connected;
   const booking = bookingApi(path, b, user, admin, mine);
   if (booking !== undefined) return booking;
   const loyalty = clubApi(path, b, user, admin);
@@ -1306,6 +1540,8 @@ function api(path, b, ip) {
       return [...new Set(a.map((t) => str(t, 60)))];
     };
     const cities = lines(b.cities);
+    if (list("shop").some((s) => !cities.includes(s.city || "سقز")))
+      return { error: "ابتدا فروشگاه‌های شهر حذف‌شده را منتقل کنید." };
     check(
       cities.length &&
         /^#[0-9a-f]{6}$/i.test(b.color) &&
@@ -1533,6 +1769,8 @@ function api(path, b, ip) {
     const approved = admin ? b.approved === true : old.approved;
     const city = b.city || old?.city || "سقز";
     check(site().cities.includes(city) || city === old?.city);
+    if (!admin && old?.approved && (old.city || "سقز") !== city)
+      return { error: "تغییر شهر فروشگاه تأییدشده با مدیر است" };
     check(!!b.start === !!b.end);
     save(
       "shop",
@@ -1635,6 +1873,7 @@ export const server = http
         "/design/theme.css",
         "/design/ui.js",
         "/design/events.js",
+        "/design/connect.js",
       ].includes(req.url)
     ) {
       res.setHeader(

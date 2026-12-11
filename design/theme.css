@@ -524,3 +524,46 @@ nav,
     margin: 0;
   }
 }
+.regionGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
+  gap: 15px;
+}
+.mail {
+  max-width: 780px;
+  margin: 20px auto;
+}
+.unread {
+  border-inline-start: 5px solid var(--brand);
+  background: var(--tint);
+}
+#log {
+  max-height: 48vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 0;
+}
+.bubble {
+  align-self: flex-end;
+  background: var(--bg);
+  padding: 11px 18px;
+  max-width: 85%;
+  border-radius: 18px 18px 18px 4px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.bubble.mine {
+  align-self: flex-start;
+  border-radius: 18px 18px 4px 18px;
+  background: var(--tint);
+}
+#notify:not([hidden]) {
+  display: inline-block;
+  font-size: 13px;
+}
+#reply[hidden],
+#notify[hidden] {
+  display: none;
+}

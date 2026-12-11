@@ -41,6 +41,13 @@ async function storefront() {
   category = "";
   where = null;
   slide = 0;
+  if (region()?.paused) {
+    app.innerHTML =
+      "<section><h2>" +
+      esc(city) +
+      '</h2>سفارش و رزرو جدید در این شهر موقتاً متوقف است. <button onclick="account()">پیگیری از حساب من</button></section>';
+    return;
+  }
   const local = shops.filter((x) => x.city === city);
   const cats = [
     ...new Set([

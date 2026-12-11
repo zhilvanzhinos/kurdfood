@@ -396,6 +396,68 @@ try {
     400,
   );
   assert.ok((await post("estimate", { ...order, pin, coupon: "HELLO" })).error);
+  const region = {
+    name: "بانه",
+    center: { lat: 35.99, lng: 45.89 },
+    neighborhoods: ["مرکز"],
+  };
+  await post("regionSave", { ...region, token }, 400);
+  await post("regionSave", { ...region, key });
+  assert.equal(
+    (await post("site")).regions.find((r) => r.id === region.name).center.lat,
+    35.99,
+  );
+  await post("regionSave", {
+    key,
+    name: "سقز",
+    paused: true,
+    neighborhoods: [],
+  });
+  assert.equal((await post("menu")).length, 0);
+  await post("buy", { ...order, pin, total: 120 }, 400);
+  assert.equal((await post("track", first)).status, "تحویل");
+  await post("regionSave", {
+    key,
+    name: "سقز",
+    paused: false,
+    neighborhoods: [],
+  });
+  assert.equal((await post("menu")).length, 1);
+  const chat = await post("send", {
+    token: other,
+    order: first.id,
+    body: "customer text",
+  });
+  await post("thread", { token: rider, id: chat.id }, 400);
+  await post("send", { token: rider, id: chat.id, body: "x" }, 400);
+  await post("thread", { key, id: chat.id }, 400);
+  await post("send", { token, id: chat.id, body: "restaurant reply" });
+  const messages = (await post("thread", { token: other, id: chat.id }))
+    .messages;
+  assert.equal(messages.length, 2);
+  assert.equal(messages[1].mine, false);
+  const ticket = await post("send", {
+    token: other,
+    city: "بانه",
+    title: "پیگیری",
+    body: "support",
+  });
+  await post("thread", { token, id: ticket.id }, 400);
+  await post("send", { key, id: ticket.id, body: "response" });
+  await post("resolve", { key, id: ticket.id, closed: true });
+  await post("send", { token: other, id: ticket.id, body: "closed" }, 400);
+  await post("resolve", { token: other, id: ticket.id, closed: false });
+  const recipient = await post("inbox", { token: other });
+  assert.ok(recipient.count);
+  await post("seen", { token: rider, seq: recipient.items[0].seq });
+  assert.equal((await post("inbox", { token: other })).count, recipient.count);
+  await post("seen", { token: other, seq: recipient.items[0].seq });
+  assert.equal((await post("inbox", { token: other })).count, 0);
+  assert.ok(
+    !JSON.stringify(await post("history", { key })).includes("customer text"),
+  );
+  await post("buy", { ...order, pin, city: "بانه", total: 120 }, 400);
+  assert.ok((await post("shop", { ...shop, token, city: "بانه" })).error);
   await post("logout", { token });
   await post("me", { token }, 400);
   console.log("Integration passed");
