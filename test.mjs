@@ -458,6 +458,46 @@ try {
   );
   await post("buy", { ...order, pin, city: "بانه", total: 120 }, 400);
   assert.ok((await post("shop", { ...shop, token, city: "بانه" })).error);
+  const extras = [
+    { name: "نان اضافه", price: 5, limit: 3 },
+    { name: "قاشق", price: 0, limit: 2 },
+  ];
+  await post("shop", { ...shop, token, extras });
+  const [bread, spoon] = (await post("menu"))[0].extras;
+  const withExtras = {
+    ...order,
+    pin,
+    extras: [
+      { id: bread.id, qty: 2, price: 0 },
+      { id: spoon.id, qty: 1 },
+    ],
+    total: 130,
+    note: "بدون پیاز",
+  };
+  assert.equal((await post("estimate", withExtras)).total, 130);
+  await post("buy", { ...withExtras, total: 120 }, 400);
+  await post("buy", { ...withExtras, note: "x".repeat(501) }, 400);
+  await post("buy", { ...withExtras, extras: [{ id: bread.id, qty: 4 }] }, 400);
+  await post(
+    "buy",
+    {
+      ...withExtras,
+      extras: [
+        { id: bread.id, qty: 1 },
+        { id: bread.id, qty: 1 },
+      ],
+    },
+    400,
+  );
+  const added = await post("buy", withExtras);
+  await post("shop", { ...shop, token, extras: [] });
+  await post("buy", withExtras, 400);
+  const snapshot = (await post("vendor", { token })).orders.find(
+    (x) => x.id === added.id,
+  );
+  assert.equal(snapshot.extraTotal, 10);
+  assert.equal(snapshot.extras[0].price, 5);
+  assert.equal(snapshot.note, withExtras.note);
   await post("logout", { token });
   await post("me", { token }, 400);
   console.log("Integration passed");

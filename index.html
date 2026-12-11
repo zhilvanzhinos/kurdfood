@@ -645,6 +645,7 @@
         "beforeend",
         '<button hidden id="cart" class="on" onclick="document.getElementById(&quot;pay&quot;).scrollIntoView({block:&quot;center&quot;})"></button>',
       );
+      checkoutExtras();
       setupPromo();
       checkoutMap();
       const floating = el("cart");
@@ -750,11 +751,14 @@
         estimateId++;
         if (el("saving")) el("saving").textContent = "";
       }
+      bill();
       const cart = el("cart");
       cart.hidden = !q.some(Boolean);
       cart.textContent =
         "سبد خرید • " +
-        money(q.reduce((a, b) => a + b, 0)) +
+        money(
+          q.reduce((a, b) => a + b, 0) + extras.reduce((a, x) => a + x.qty, 0),
+        ) +
         " قلم • " +
         money(total()) +
         " تومان ↓";
@@ -858,7 +862,8 @@
 
     function total() {
       return (
-        promo?.total ?? fee + q.reduce((a, n, i) => a + n * s.items[i].price, 0)
+        promo?.total ??
+        extrasCost() + fee + q.reduce((a, n, i) => a + n * s.items[i].price, 0)
       );
     }
     function change(j, n) {
@@ -881,6 +886,8 @@
           courier: s.courier,
           pin,
           qty: q,
+          extras: selectedExtras(),
+          note: el("customerNote").value.trim(),
           ad: clickedAd,
           coupon: promo?.coupon,
           useCredit: promo?.useCredit,
@@ -1023,6 +1030,7 @@
               new Date(o.at).toLocaleString("fa-IR") +
               "<br>" +
               o.items.map((x) => esc(x.name) + " × " + x.qty).join("، ") +
+              orderDetails(o) +
               "<br>" +
               o.phone +
               " • " +
@@ -1050,6 +1058,9 @@
               '<button onclick="invoice(' +
               i +
               ')">چاپ فاکتور</button>' +
+              '<button onclick="invoice(' +
+              i +
+              ',true)">چاپ آشپزخانه</button>' +
               dispatchUI(o, i) +
               "<hr>" +
               (
@@ -1172,6 +1183,7 @@
         '> فعال</label><button class="on">ذخیره</button></form>';
       const f = el("shop");
       extraShop(f, x);
+      editExtras(f, x);
       f.insertAdjacentHTML(
         "afterbegin",
         '<label>مسئول ارسال <select name="courier"><option value="restaurant">پیک خود رستوران</option><option value="platform">پیک کوردفود</option></select></label><small>پیک کوردفود را فقط با هماهنگی قبلی انتخاب کنید. اعزام دستی است.</small>',
@@ -1225,6 +1237,7 @@
           until: b.until ? Date.parse(b.until) : 0,
           location: f.storePoint,
           zones: zoneDraft,
+          extras: readExtras(),
           items: b.items
             .trim()
             .split("\n")
@@ -1330,6 +1343,7 @@
               '<button data-id="' +
               o.id +
               '" onclick="orderChat(this.dataset.id)">پیام به رستوران</button>' +
+              orderDetails(o) +
               (o.driver && o.status === "ارسال"
                 ? '<button onclick="live(' + i + ')">موقعیت پیک</button>'
                 : "") +

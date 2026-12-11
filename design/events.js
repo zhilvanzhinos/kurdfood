@@ -480,6 +480,7 @@ async function estimate() {
     courier: s.courier,
     pin,
     qty: q,
+    extras: selectedExtras(),
     phone: me.phone,
     coupon,
     useCredit,

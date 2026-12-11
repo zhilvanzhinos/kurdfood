@@ -160,12 +160,12 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.8.0";
+const version = "0.8.1";
 save(
   "release",
   {
     id: version,
-    notes: "مدیریت شهرها، پشتیبانی، گفت‌وگوی سفارش و اعلان داخلی",
+    notes: "چاپ آشپزخانه و فاکتور، توضیحات مشتری و اقلام جانبی",
   },
   "system",
 );
@@ -760,6 +760,31 @@ function award(o) {
         save("gift", { id: prefix + o.phone, phone, amount }, "system");
   }
 }
+function shopExtras(input, previous = []) {
+  if (input === undefined) return previous;
+  check(Array.isArray(input) && input.length <= 30);
+  const names = new Set();
+  return input.map((x) => {
+    const name = str(x?.name, 60);
+    check(!names.has(name) && amount(x.limit, 30) > 0);
+    names.add(name);
+    const price = amount(x.price);
+    const same = previous.find(
+      (y) => y.id === x.id && y.name === name && y.price === price,
+    );
+    return { id: same?.id || randomUUID(), name, price, limit: x.limit };
+  });
+}
+function orderExtras(shop, input = []) {
+  check(Array.isArray(input) && input.length <= 30);
+  const used = new Set();
+  return input.map((x) => {
+    const item = shop.extras?.find((y) => y.id === x?.id);
+    check(item && !used.has(item.id) && amount(x.qty, item.limit) > 0);
+    used.add(item.id);
+    return { id: item.id, name: item.name, price: item.price, qty: x.qty };
+  });
+}
 function offer(o) {
   const f = features();
   let discount = 0,
@@ -796,12 +821,13 @@ function offer(o) {
     if (!f.club) return null;
     credit = Math.min(
       clubAccount(o.phone).balance,
-      o.subtotal + o.shipping.fee - discount - 1,
+      o.subtotal + (o.extraTotal || 0) + o.shipping.fee - discount - 1,
     );
     if (credit <= 0) return null;
     subsidy += credit;
   }
-  const total = o.subtotal + o.shipping.fee - discount - credit;
+  const total =
+    o.subtotal + (o.extraTotal || 0) + o.shipping.fee - discount - credit;
   if (total < 1 || o.subtotal - o.commission < discount + credit - subsidy)
     return null;
   return { total, discount, credit, subsidy };
@@ -1278,6 +1304,7 @@ function api(path, b, ip) {
       .map((s) => ({
         id: s.id,
         name: s.name,
+        extras: s.extras || [],
         items: priceList(s),
         delivery: s.delivery,
         courier: s.courier || "restaurant",
@@ -1335,6 +1362,7 @@ function api(path, b, ip) {
     check(shipping);
     const courier = s.courier ?? "restaurant";
     check((b.courier ?? "restaurant") === courier);
+    const extras = orderExtras(s, b.extras);
     const subtotal = items.reduce((a, x) => a + x.price * x.qty, 0);
     check(
       items.every((x) => !x.sold) &&
@@ -1353,6 +1381,9 @@ function api(path, b, ip) {
       at,
       shop: s.name,
       shopId: s.id,
+      note: b.note == null || b.note === "" ? "" : str(b.note, 500),
+      extras,
+      extraTotal: extras.reduce((a, x) => a + x.qty * x.price, 0),
       city: s.city || "سقز",
       items,
       subtotal,
@@ -1800,6 +1831,7 @@ function api(path, b, ip) {
         rate: amount(b.rate, 100),
         fee: amount(b.fee),
         freeUntil: old?.freeUntil || (approved ? d.toISOString() : null),
+        extras: shopExtras(b.extras, old?.extras),
         items: b.items.map((x) => ({
           name: str(x.name),
           image: photo(x.image),

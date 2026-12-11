@@ -507,36 +507,198 @@ function extraShop(f, x) {
     f.elements.items.value = rows.join("\n");
   });
 }
-function invoice(i) {
+let extras = [];
+function editExtras(f, x) {
+  f.elements.items.parentElement.insertAdjacentHTML(
+    "afterend",
+    '<section id="extraEditor"><h3>اقلام جانبی اختیاری</h3><small>قیمت هر واحد به تومان است. برای قلم رایگان صفر وارد کنید.</small><div id="extraRows"></div><button type="button" onclick="addExtra()">+ قلم جدید</button><button type="button" onclick="addExtra({name: &quot;قاشق و چنگال&quot;})">+ قاشق و چنگال</button><button type="button" onclick="addExtra({name: &quot;نان اضافه&quot;})">+ نان اضافه</button></section>',
+  );
+  for (const row of x.extras || []) addExtra(row);
+}
+function addExtra(x = {}) {
+  const row = document.createElement("div");
+  row.className = "extraRow";
+  row.dataset.id = x.id || "";
+  row.innerHTML =
+    '<label>نام قلم<input required maxlength="60" value="' +
+    esc(x.name || "") +
+    '"></label><label>قیمت واحد<input required type="number" min="0" max="1000000000" value="' +
+    (x.price ?? 0) +
+    '"></label><label>سقف تعداد<input required type="number" min="1" max="30" value="' +
+    (x.limit ?? 10) +
+    '"></label><button type="button">حذف</button>';
+  row.querySelector("button").onclick = () => row.remove();
+  el("extraRows").append(row);
+}
+function readExtras() {
+  return Array.from(el("extraRows").children, (row) => {
+    const [name, price, limit] = row.querySelectorAll("input");
+    return {
+      id: row.dataset.id,
+      name: name.value.trim(),
+      price: price.valueAsNumber,
+      limit: limit.valueAsNumber,
+    };
+  });
+}
+function checkoutExtras() {
+  extras = (s.extras || []).map((x) => ({ ...x, qty: 0 }));
+  el("phone").insertAdjacentHTML(
+    "beforebegin",
+    '<div class="extraBox">' +
+      (extras.length
+        ? "<h3>کنار غذا چی می‌خوای؟</h3><small>انتخاب این موارد اختیاری است.</small>" +
+          extras
+            .map(
+              (x, i) =>
+                '<div class="row"><div>' +
+                esc(x.name) +
+                "<br><small>" +
+                (x.price ? money(x.price) + " تومان" : "رایگان") +
+                '</small></div><div><button type="button" id="inc' +
+                i +
+                '" onclick="alterExtra(' +
+                i +
+                ',1)">+</button> <span id="extra' +
+                i +
+                '">۰</span> <button type="button" id="dec' +
+                i +
+                '" disabled onclick="alterExtra(' +
+                i +
+                ',-1)">−</button></div></div>',
+            )
+            .join("")
+        : "") +
+      '<label>توضیحات برای رستوران (اختیاری)<textarea id="customerNote" maxlength="500" placeholder="مثلاً بدون پیاز، سس جدا باشد"></textarea></label></div>',
+  );
+  el("pay").insertAdjacentHTML("beforebegin", '<div id="priceLines"></div>');
+}
+function alterExtra(i, step) {
+  const x = extras[i];
+  x.qty = Math.min(x.limit, Math.max(0, x.qty + step));
+  el("extra" + i).textContent = money(x.qty);
+  el("inc" + i).disabled = x.qty === x.limit;
+  el("dec" + i).disabled = !x.qty;
+  updateBill();
+}
+function selectedExtras() {
+  return extras.filter((x) => x.qty).map(({ id, qty }) => ({ id, qty }));
+}
+function extrasCost() {
+  return extras.reduce((a, x) => a + x.qty * x.price, 0);
+}
+function line(title, value) {
+  return (
+    '<div class="billLine"><span>' +
+    title +
+    "</span><span>" +
+    value +
+    "</span></div>"
+  );
+}
+function bill() {
+  const food = q.reduce((n, v, i) => n + v * s.items[i].price, 0);
+  el("priceLines").innerHTML =
+    line("غذا", money(food)) +
+    line("اقلام جانبی", money(extrasCost())) +
+    line("ارسال", fee === null ? "انتخاب مقصد" : money(fee)) +
+    (promo
+      ? line("تخفیف و اعتبار", money(promo.discount + promo.credit))
+      : "") +
+    "<b>" +
+    line("قابل پرداخت", fee === null ? "—" : money(total()) + " تومان") +
+    "</b>";
+}
+function orderDetails(o) {
+  return (
+    ((o.extras || []).length
+      ? '<div class="sideDetails">اقلام جانبی • ' +
+        o.extras
+          .map(
+            (x) =>
+              esc(x.name) +
+              " × " +
+              money(x.qty) +
+              " (" +
+              money(x.qty * x.price) +
+              " تومان)",
+          )
+          .join("، ") +
+        "</div>"
+      : "") +
+    (o.note
+      ? '<div class="customerNote"><strong>توضیحات مشتری</strong><div>' +
+        esc(o.note) +
+        "</div></div>"
+      : "")
+  );
+}
+function invoice(i, kitchen = false) {
   const o = data.orders[i],
-    box = document.createElement("div");
+    box = document.createElement("dialog");
+  el("receipt")?.remove();
   box.id = "receipt";
-  box.innerHTML =
-    "<h2>" +
-    esc(o.shop) +
-    "</h2>" +
-    new Date(o.at).toLocaleString("fa-IR") +
-    "<hr>" +
-    o.items
-      .map(
-        (x) =>
-          esc(x.name) + " × " + money(x.qty) + " — " + money(x.price * x.qty),
+  const rows = (items) =>
+    items
+      .map((x) =>
+        line(
+          money(x.qty) + " × " + esc(x.name),
+          kitchen ? "" : money(x.qty * x.price),
+        ),
       )
-      .join("<br>") +
-    "<hr>ارسال " +
-    money(o.shipping?.fee ?? o.total - o.subtotal) +
-    "<br>تخفیف و اعتبار " +
-    money((o.discount || 0) + (o.credit || 0)) +
-    "<h3>جمع " +
-    money(o.total) +
-    " تومان</h3>" +
-    paymentText(o) +
-    "<p>" +
-    esc(o.address) +
-    "</p>";
+      .join("");
+  box.innerHTML =
+    '<div class="printBar"><select aria-label="عرض کاغذ"><option value="80">رول ۸۰ میلی‌متر</option><option value="58">رول ۵۸ میلی‌متر</option><option value="210">A4</option></select><button class="on">چاپ</button><button>بستن</button></div><div class="slip"><h2>' +
+    esc(o.shop) +
+    "</h2><h3>" +
+    (kitchen ? "برگه آشپزخانه" : "فاکتور مشتری • تومان") +
+    '</h3><div dir="ltr">#' +
+    esc(o.id.slice(0, 8).toUpperCase()) +
+    "</div>" +
+    new Date(o.at).toLocaleString("fa-IR", { timeZone: "Asia/Tehran" }) +
+    "<hr>" +
+    line("وضعیت", esc(o.status)) +
+    line("ارسال", courierName(o.courier)) +
+    "<hr>" +
+    rows(o.items) +
+    ((o.extras || []).length ? "<hr><b>اقلام جانبی</b>" + rows(o.extras) : "") +
+    (o.note
+      ? '<div class="customerNote"><b>توضیحات مشتری</b><div>' +
+        esc(o.note) +
+        "</div></div>"
+      : "") +
+    (kitchen
+      ? ""
+      : "<hr>" +
+        line("غذا", money(o.subtotal)) +
+        line("اقلام جانبی", money(o.extraTotal || 0)) +
+        line("ارسال", money(o.shipping?.fee ?? o.total - o.subtotal)) +
+        line("تخفیف و اعتبار", money((o.discount || 0) + (o.credit || 0))) +
+        "<hr><h3>" +
+        line("جمع", money(o.total)) +
+        "</h3>" +
+        paymentText(o) +
+        "<hr>" +
+        esc(o.phone) +
+        "<br>" +
+        esc(o.address)) +
+    "</div>";
   document.body.append(box);
-  window.print();
-  box.remove();
+  const picker = box.querySelector("select");
+  picker.value = localStorage.printWidth || "80";
+  picker.onchange = () => {
+    localStorage.printWidth = picker.value;
+    box.style.setProperty(
+      "--slipWidth",
+      { 58: 48, 80: 70, 210: 180 }[picker.value] + "mm",
+    );
+  };
+  picker.onchange();
+  const [printBtn, closeBtn] = box.querySelectorAll("button");
+  printBtn.onclick = () => window.print();
+  closeBtn.onclick = () => box.close();
+  box.onclose = () => box.remove();
+  box.showModal();
 }
 function toggleTheme() {
   localStorage.theme = localStorage.theme === "dark" ? "light" : "dark";

@@ -567,3 +567,131 @@ nav,
 #notify[hidden] {
   display: none;
 }
+.extraRow {
+  display: grid;
+  grid-template-columns: 2fr 1.3fr 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+.extraRow label {
+  min-width: 0;
+}
+.extraBox {
+  margin: 0 0 18px;
+}
+.extraBox .row {
+  padding-block: 7px;
+  border-bottom: 1px solid var(--line);
+}
+#priceLines {
+  padding: 10px 0;
+}
+.billLine,
+.printBar {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.customerNote,
+.sideDetails {
+  padding: 10px 14px;
+  background: var(--tint);
+  margin: 10px 0;
+  border-radius: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.customerNote strong {
+  font-size: 15px;
+}
+#receipt[open] {
+  display: block;
+  border: 0;
+  border-radius: 16px;
+  background: #fff;
+  color: black;
+  max-width: 96vw;
+  padding: 16px;
+  max-height: 92vh;
+}
+#receipt::backdrop {
+  background: #15121fb3;
+}
+.slip {
+  font:
+    13px/1.7 Vazir,
+    Tahoma,
+    sans-serif;
+  direction: rtl;
+  margin: 12px auto;
+  width: var(--slipWidth);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.slip .billLine {
+  text-align: right;
+  break-inside: avoid;
+}
+.slip .billLine span:last-child {
+  white-space: nowrap;
+}
+.slip hr {
+  border: 0;
+  border-top: 1px dashed #555;
+}
+.slip .customerNote {
+  background: white;
+  border: 1px solid black;
+  border-radius: 0;
+  padding: 5px;
+  text-align: right;
+}
+.slip b {
+  color: black;
+}
+@media (max-width: 600px) {
+  .extraRow {
+    grid-template-columns: 1fr 1fr;
+  }
+  .extraRow label:first-child {
+    grid-column: 1/-1;
+  }
+  .extraRow button {
+    grid-column: 1/-1;
+  }
+}
+@media print {
+  @page {
+    margin: 3mm;
+  }
+  html,
+  body {
+    background: white !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+  }
+  body > dialog#receipt[open] {
+    display: block !important;
+    position: static !important;
+    margin: 0 auto;
+    padding: 0;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    overflow: visible;
+    border: none;
+  }
+  #receipt::backdrop {
+    background: none;
+  }
+  .printBar {
+    display: none !important;
+  }
+  .slip {
+    margin: 0 auto;
+  }
+}
