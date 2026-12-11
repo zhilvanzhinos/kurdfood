@@ -20,6 +20,7 @@ services:
       - ./faraz.mjs:/app/faraz.mjs:ro
       - ./index.html:/app/index.html:ro
       - ./leaflet:/app/leaflet:ro
+      - ./design:/app/design:ro
       - food_data:/data
 volumes:
   food_data:

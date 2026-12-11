@@ -179,6 +179,30 @@ try {
   await post("saveSettings", { ...reply, key, pos: false });
   await post("buy", { ...order, pin, total: 120, payment: "pos" }, 400);
   assert.ok((await post("track", delivery)).collectedAt);
+
+  const site = await post("site");
+  await post("siteSave", { ...site, token }, 403);
+  await post("siteSave", {
+    ...site,
+    key,
+    cities: ["سقز", "بانه"],
+    name: "test",
+  });
+  assert.equal((await post("site")).cities.length, 2);
+  await post("block", { key, phone, blocked: true });
+  assert.ok((await post("me", { token })).error);
+  await post("block", { key, phone, blocked: false });
+  await post("shop", { ...shop, key, start: "28:00", end: "09:00" }, 400);
+  await post("shop", { ...shop, key, open: false });
+  assert.equal((await post("menu"))[0].open, false);
+  await post("buy", { ...order, pin, total: 120 }, 400);
+  await post("shop", { ...shop, key, discount: 20, until: Date.now() + 60000 });
+  assert.equal((await post("menu"))[0].items[0].price, 80);
+  await post("buy", { ...order, pin, total: 120 }, 400);
+  await post("buy", { ...order, pin, total: 100 });
+  await post("shop", { ...shop, key, discount: 20, until: Date.now() - 1 });
+  assert.equal((await post("menu"))[0].items[0].price, 100);
+  await post("upload", { token: other, jpeg: "AAAA" }, 400);
   await post("logout", { token });
   await post("me", { token }, 400);
   console.log("Integration passed");

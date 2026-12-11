@@ -150,10 +150,10 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.4.1";
+const version = "0.5.0";
 save(
   "release",
-  { id: version, notes: "تنظیمات فراز و نشان در مدیریت، پرداخت هنگام تحویل" },
+  { id: version, notes: "بازطراحی، مدیریت ظاهر، آمار، ساعت کاری و تخفیف" },
   "system",
 );
 function check(ok) {
@@ -208,17 +208,72 @@ function quote(shop, destination) {
     ? { fee: matches[0].fee, zone: matches[0].name, pin }
     : null;
 }
-function active(s) {
+function listed(s) {
   return (
-    s?.open &&
+    s &&
     s.approved !== false &&
+    s.items.length > 0 &&
     (s.mode !== "fixed" || !s.expires || Date.parse(s.expires) > Date.now())
   );
 }
+function active(s) {
+  if (!listed(s) || !s.open) return false;
+  if (!s.start || !s.end || s.start === s.end) return true;
+  const now = new Date().toLocaleTimeString("en-GB", {
+    timeZone: "Asia/Tehran",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return s.start < s.end
+    ? now >= s.start && now < s.end
+    : now >= s.start || now < s.end;
+}
+function priceList(s) {
+  const off = s.until > Date.now() ? s.discount : 0;
+  return s.items.map((x) => ({
+    ...x,
+    original: x.price,
+    price: Math.max(1, Math.round((x.price * (100 - off)) / 100)),
+  }));
+}
+const site = () =>
+  get("site", "main") || {
+    name: "کوردفود",
+    color: "#d90964",
+    cities: ["سقز"],
+    categories: [],
+    banners: [],
+    logo: "",
+  };
+function photo(v) {
+  if (!v) return "";
+  check(
+    typeof v === "string" &&
+      (/^https:\/\//.test(v) || /^\/media\/[a-f0-9-]{36}$/.test(v)),
+  );
+  return str(v, 500);
+}
+function hours(v) {
+  check(!v || (typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v)));
+  return v || "";
+}
+db.exec("CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,bytes BLOB)");
 function api(path, b, ip) {
   check(b && typeof b === "object" && !Array.isArray(b));
-  if (["/otp", "/verify", "/logout"].includes(path)) return auth(path, b, ip);
+  if (path === "/site") return site();
+  if (path === "/logout") return auth(path, b, ip);
+  if (["/otp", "/verify"].includes(path)) {
+    if (typeof b.phone === "string" && get("member", b.phone)?.blocked)
+      return { error: "حساب غیرفعال است" };
+    return auth(path, b, ip).then((r) => {
+      if (r?.token && !get("member", r.phone))
+        save("member", { id: r.phone, blocked: false }, r.phone);
+      return r;
+    });
+  }
   const user = identify(b.token);
+  if (user && get("member", user)?.blocked && b.key !== key)
+    return { error: "حساب غیرفعال است" };
   const mine = () => list("shop").filter((x) => user && x.owner === user);
   if (path === "/me") {
     check(user);
@@ -306,33 +361,28 @@ function api(path, b, ip) {
   }
   if (path === "/menu")
     return list("shop")
-      .filter(active)
-      .map(
-        ({
-          id,
-          name,
-          items,
-          delivery,
-          courier = "restaurant",
-          zones,
-          minutes,
-          category,
-          image,
-        }) => ({
-          id,
-          name,
-          items,
-          delivery,
-          courier,
-          zones,
-          minutes,
-          category,
-          image,
-          reviews: list("review")
-            .filter((x) => x.shop === id)
-            .map(({ stars, text }) => ({ stars, text })),
-        }),
-      );
+      .filter(listed)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        items: priceList(s),
+        delivery: s.delivery,
+        courier: s.courier || "restaurant",
+        zones: s.zones,
+        minutes: s.minutes,
+        category: s.category,
+        image: s.image,
+        city: s.city || "سقز",
+        open: active(s),
+        start: s.start,
+        end: s.end,
+        location: s.location,
+        discount: s.until > Date.now() ? s.discount : 0,
+        until: s.until,
+        reviews: list("review")
+          .filter((x) => x.shop === s.id)
+          .map(({ stars, text }) => ({ stars, text })),
+      }));
   if (path === "/paymentOptions") return { pos };
   if (path === "/track") {
     const o = get("order", str(b.id));
@@ -356,7 +406,7 @@ function api(path, b, ip) {
         Array.isArray(b.qty) &&
         b.qty.length === s.items.length,
     );
-    const items = s.items
+    const items = priceList(s)
       .map((x, i) => ({ ...x, qty: amount(b.qty[i], 30) }))
       .filter((x) => x.qty);
     const shipping = quote(s, b.pin);
@@ -402,6 +452,60 @@ function api(path, b, ip) {
   const a = Buffer.from(String(b.key || "")),
     k = Buffer.from(key);
   const admin = a.length === k.length && timingSafeEqual(a, k);
+  if (admin && path === "/siteSave") {
+    const lines = (a) => {
+      check(Array.isArray(a) && a.length <= 50);
+      return [...new Set(a.map((t) => str(t, 60)))];
+    };
+    const cities = lines(b.cities);
+    check(
+      cities.length &&
+        /^#[0-9a-f]{6}$/i.test(b.color) &&
+        Array.isArray(b.banners) &&
+        b.banners.length <= 12,
+    );
+    save(
+      "site",
+      {
+        id: "main",
+        cities,
+        name: str(b.name, 40),
+        color: b.color,
+        logo: photo(b.logo),
+        categories: lines(b.categories),
+        banners: b.banners.map((x) => ({
+          title: str(x.title, 80),
+          image: photo(x.image),
+          query: x.query ? str(x.query) : "",
+        })),
+      },
+      "admin",
+    );
+    return true;
+  }
+  if (admin && path === "/block") {
+    check(
+      typeof b.phone === "string" &&
+        /^09\d{9}$/.test(b.phone) &&
+        typeof b.blocked === "boolean",
+    );
+    save("member", { id: b.phone, blocked: b.blocked }, "admin");
+    return true;
+  }
+  if (path === "/upload") {
+    check(admin || mine().some((s) => s.approved !== false));
+    const bytes = Buffer.from(str(b.jpeg, 490000), "base64");
+    check(
+      bytes.length < 360000 &&
+        bytes[0] === 255 &&
+        bytes[1] === 216 &&
+        bytes[2] === 255,
+    );
+    const id = randomUUID();
+    db.prepare("INSERT INTO media VALUES(?,?)").run(id, bytes);
+    save("upload", { id, size: bytes.length }, admin ? "admin" : user);
+    return "/media/" + id;
+  }
   if (admin && path === "/settings") return settings();
   if (admin && path === "/saveSettings") return changeSettings(b);
   if (path === "/driverJoin") {
@@ -543,6 +647,7 @@ function api(path, b, ip) {
   }
   if (path === "/admin")
     return {
+      members: list("member"),
       shops: list("shop"),
       drivers: list("driver"),
       orders: list("order"),
@@ -578,13 +683,20 @@ function api(path, b, ip) {
     const courier = b.courier ?? old?.courier ?? "restaurant";
     check(["restaurant", "platform"].includes(courier));
     const approved = admin ? b.approved === true : old.approved;
-    const photo = (v) =>
-      v && typeof v === "string" && v.startsWith("https://") ? str(v, 500) : "";
+    const city = b.city || old?.city || "سقز";
+    check(site().cities.includes(city) || city === old?.city);
+    check(!!b.start === !!b.end);
     save(
       "shop",
       {
         owner: old?.owner || "",
         approved,
+        city,
+        start: hours(b.start),
+        end: hours(b.end),
+        discount: amount(b.discount ?? 0, 90),
+        until: amount(b.until ?? 0, Number.MAX_SAFE_INTEGER),
+        location: b.location ? point(b.location) : null,
         minutes: amount(b.minutes, 240),
         category: str(b.category),
         image: photo(b.image),
@@ -654,6 +766,33 @@ export const server = http
       "Content-Security-Policy",
       "default-src 'self'; connect-src 'self' https://*.neshan.org https://*.neshan.ir; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
     );
+    if (req.method === "GET" && /^\/media\/[a-f0-9-]{36}$/.test(req.url)) {
+      const img = db
+        .prepare("SELECT bytes FROM media WHERE id=?")
+        .get(req.url.slice(7));
+      if (!img) {
+        res.statusCode = 404;
+        return res.end();
+      }
+      res.setHeader("Content-Type", "image/jpeg");
+      return res.end(img.bytes);
+    }
+    if (
+      req.method === "GET" &&
+      ["/design/font.woff2", "/design/theme.css", "/design/ui.js"].includes(
+        req.url,
+      )
+    ) {
+      res.setHeader(
+        "Content-Type",
+        req.url.endsWith(".js")
+          ? "application/javascript"
+          : req.url.endsWith(".css")
+            ? "text/css"
+            : "font/woff2",
+      );
+      return res.end(readFileSync(req.url.slice(1)));
+    }
     if (
       req.method === "GET" &&
       ["/leaflet/leaflet.js", "/leaflet/leaflet.css"].includes(req.url)
@@ -678,7 +817,7 @@ export const server = http
       req.setEncoding("utf8");
       for await (const part of req) {
         raw += part;
-        check(raw.length < 64000);
+        check(raw.length < (req.url === "/upload" ? 500000 : 64000));
       }
       const result = await api(
         req.url,

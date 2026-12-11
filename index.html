@@ -166,13 +166,29 @@
       }
     }
   </style>
+  <link rel="stylesheet" href="/design/theme.css" />
   <header>
-    <strong onclick="home()">کوردفود</strong>سقز ⌖
+    <strong id="brand" onclick="home()">کوردفود</strong
+    ><select
+      aria-label="شهر"
+      id="city"
+      onchange="
+        localStorage.city = city = this.value;
+        home();
+      "
+    ></select
+    ><button aria-label="تغییر پوسته" onclick="toggleTheme()">◐</button>
     <button onclick="home()">سفارش غذا</button
     ><button onclick="admin()">مدیریت</button
     ><button onclick="account()">حساب من و فروشگاه</button>
   </header>
   <main id="app"></main>
+  <nav>
+    <button onclick="home()">خانه</button
+    ><button onclick="account()">حساب من</button
+    ><button onclick="home().then(() => el('code').focus())">پیگیری</button
+    ><button onclick="admin()">مدیریت</button>
+  </nav>
   <small>قیمت‌ها به تومان • پرداخت هنگام تحویل</small>
   <script>
     const el = (id) => document.getElementById(id),
@@ -523,25 +539,8 @@
       vendor = false;
       key = "";
       data = null;
-      shops = await api("menu");
-      app.innerHTML =
-        '<aside><h2>امروز تو سقز چی می‌چسبه؟</h2>غذای دلخواهت رو انتخاب کن</aside><input placeholder="جستجوی غذا یا رستوران" oninput="show(this.value)"><div id="cats"></div><div id="grid"></div><section><input id="code" placeholder="کد پیگیری"><button onclick="track()">پیگیری سفارش</button><div id="state"></div></section>';
-      el("cats").innerHTML = [
-        "همه",
-        ...new Set(shops.map((x) => x.category || "غذا")),
-      ]
-        .map(
-          (c, i) =>
-            '<button onclick="show(this.dataset.q)" data-q="' +
-            (i ? esc(c) : "") +
-            '">' +
-            ["🍽️", "🍲", "🍕", "🥗"][i % 4] +
-            " " +
-            esc(c) +
-            "</button>",
-        )
-        .join("");
-      show("");
+      [shops, siteInfo] = await Promise.all([api("menu"), api("site")]);
+      await storefront();
     }
     function courierName(v) {
       return v === "platform"
@@ -549,43 +548,6 @@
         : v === "restaurant"
           ? "پیک رستوران"
           : "پیک ثبت نشده";
-    }
-    function show(t) {
-      el("grid").innerHTML =
-        shops
-          .map((x, i) =>
-            [x.name, x.category || "غذا", ...x.items.map((y) => y.name)]
-              .join(" ")
-              .includes(t)
-              ? "<article>" +
-                (x.image
-                  ? '<img referrerpolicy="no-referrer" src="' +
-                    esc(x.image) +
-                    '">'
-                  : "<figure>🍽️</figure>") +
-                "<small>★ " +
-                (x.reviews.length
-                  ? (
-                      x.reviews.reduce((a, r) => a + r.stars, 0) /
-                      x.reviews.length
-                    ).toFixed(1)
-                  : "جدید") +
-                " • " +
-                money(x.minutes || 30) +
-                " دقیقه</small><h3>" +
-                esc(x.name) +
-                "</h3>" +
-                courierName(x.courier) +
-                " • ارسال " +
-                (x.zones?.length
-                  ? "از " + money(Math.min(...x.zones.map((z) => z.fee)))
-                  : money(x.delivery)) +
-                '<hr><button onclick="menu(' +
-                i +
-                ')">مشاهده منو</button></article>'
-              : "",
-          )
-          .join("") || "رستورانی پیدا نشد";
     }
     async function track() {
       const o = await api("track", { id: el("code").value });
@@ -602,6 +564,7 @@
       if (token) await refresh();
       const options = await api("paymentOptions");
       s = shops[i];
+      if (!s.open) return alert("رستوران بسته است");
       q = s.items.map(() => 0);
       app.innerHTML =
         "<section><h2>" +
@@ -621,6 +584,9 @@
                 : "") +
               esc(x.name) +
               " • " +
+              (x.original > x.price
+                ? "<del>" + money(x.original) + "</del> "
+                : "") +
               money(x.price) +
               "<div><button " +
               (x.sold ? "disabled" : "") +
@@ -646,7 +612,23 @@
         '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><b id="fare"></b><label>پرداخت هنگام تحویل<select id="payment"><option value="cash">نقدی در محل</option>' +
         (options.pos ? '<option value="pos">کارت‌خوان در محل</option>' : "") +
         '</select></label><button class="on" disabled id="pay">سبد خالی</button></form>';
+      app.insertAdjacentHTML(
+        "beforeend",
+        '<button hidden id="cart" class="on" onclick="document.getElementById(&quot;pay&quot;).scrollIntoView({block:&quot;center&quot;})"></button>',
+      );
       checkoutMap();
+      const floating = el("cart");
+      const observer = new IntersectionObserver(
+        ([entry]) => {
+          if (!floating.isConnected) return observer.disconnect();
+          floating.style.visibility = entry.isIntersecting
+            ? "hidden"
+            : "visible";
+        },
+        { rootMargin: "0px 0px 100px 0px" },
+      );
+      observer.observe(el("pay"));
+      window.scrollTo(0, 0);
     }
     let pin = null,
       fee = null,
@@ -733,6 +715,15 @@
       };
     }
     function updateBill() {
+      const cart = el("cart");
+      cart.hidden = !q.some(Boolean);
+      cart.textContent =
+        "سبد خرید • " +
+        money(q.reduce((a, b) => a + b, 0)) +
+        " قلم • " +
+        money(total()) +
+        " تومان ↓";
+
       el("pay").disabled = fee === null || !q.some(Boolean);
       el("pay").textContent = !q.some(Boolean)
         ? "سبد خالی"
@@ -915,6 +906,7 @@
             '<button class="on" onclick="services()">تنظیمات سرویس‌ها و پرداخت</button>',
           );
       }
+      dashboard(v);
       const sold = data.orders.filter((o) => o.status === "تحویل");
       const fares = (type) =>
         money(
@@ -976,6 +968,9 @@
               " • کمیسیون در صورت تحویل " +
               money(o.commission) +
               "<hr>" +
+              '<button onclick="invoice(' +
+              i +
+              ')">چاپ فاکتور</button>' +
               dispatchUI(o, i) +
               "<hr>" +
               (
@@ -1097,6 +1092,7 @@
         (x.open ? "checked" : "") +
         '> فعال</label><button class="on">ذخیره</button></form>';
       const f = el("shop");
+      extraShop(f, x);
       f.insertAdjacentHTML(
         "afterbegin",
         '<label>مسئول ارسال <select name="courier"><option value="restaurant">پیک خود رستوران</option><option value="platform">پیک کوردفود</option></select></label><small>پیک کوردفود را فقط با هماهنگی قبلی انتخاب کنید. اعزام دستی است.</small>',
@@ -1146,6 +1142,9 @@
           rate: +b.rate,
           fee: +b.fee,
           delivery: +b.delivery,
+          discount: +b.discount,
+          until: b.until ? Date.parse(b.until) : 0,
+          location: f.storePoint,
           zones: zoneDraft,
           items: b.items
             .trim()
@@ -1285,6 +1284,9 @@
         alert("نظر ثبت شد");
       }
     }
+  </script>
+  <script src="/design/ui.js"></script>
+  <script>
     home();
   </script>
 </html>
