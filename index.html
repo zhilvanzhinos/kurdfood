@@ -1,0 +1,53 @@
+<!doctype html><html dir="rtl" lang="fa"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>کوردفود سقز</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:900px;background:#faf9fb;color:#292330;font:15px/1.9 Tahoma,Arial;padding:16px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}strong{font-size:27px;color:#ed0078}button,input,select{font:inherit;border:1px solid #eee6ed;border-radius:12px;padding:8px 13px;background:white;color:inherit;max-width:100%}button{cursor:pointer;color:#d4006b;font-weight:bold}button:hover,.on{background:#e90075;color:white}section,article{background:white;border:1px solid #eee7ed;padding:16px;border-radius:19px;margin:12px 0}aside{background:linear-gradient(115deg,#ab005a,#fa1284);color:white;padding:22px;border-radius:20px;margin:16px 0}h2,h3{margin:0 0 6px}small{color:#706777}#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:10px}figure{text-align:center;background:#fff0df;font-size:66px;margin:0 0 12px;border-radius:13px}input{width:100%}label{display:block;margin:10px 0}hr{border:0;border-top:1px solid #eee}b{color:#a30051}
+</style>
+<header><strong>کوردفود</strong>سقز ⌖ <button onclick="home()">سفارش غذا</button><button onclick="admin()">مدیریت</button></header>
+<main id="app"></main><small>قیمت‌ها به تومان • پرداخت نقدی هنگام تحویل</small>
+<script>
+const el=id=>document.getElementById(id),app=el('app'),money=n=>n.toLocaleString('fa-IR'),esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
+let key='',shops=[],s,q,data
+async function api(path,body={}){
+ const r=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+ if(!r.ok)throw Error(r.status===403?'کلید مدیریت صحیح نیست':'درخواست انجام نشد. اطلاعات و قیمت‌ها را بررسی کنید.')
+ return r.json()
+}
+window.onunhandledrejection=e=>alert(e.reason.message)
+async function home(){
+ key='';data=null;shops=await api('menu')
+ app.innerHTML='<aside><h2>امروز تو سقز چی می‌چسبه؟</h2>غذای دلخواهت رو انتخاب کن</aside><input placeholder="جستجوی غذا یا رستوران" oninput="show(this.value)"><div id="grid"></div><section><input id="code" placeholder="کد پیگیری"><button onclick="track()">پیگیری سفارش</button><div id="state"></div></section>'
+ show('')
+}
+function show(t){el('grid').innerHTML=shops.map((x,i)=>[x.name,...x.items.map(y=>y.name)].join(' ').includes(t)?'<article><h3>'+esc(x.name)+'</h3>ارسال '+money(x.delivery)+'<hr><button onclick="menu('+i+')">مشاهده منو</button></article>':'').join('')||'رستورانی پیدا نشد'}
+async function track(){const o=await api('track',{id:el('code').value});el('state').textContent=o.status+' • '+money(o.total)}
+function menu(i){
+ s=shops[i];q=s.items.map(()=>0)
+ app.innerHTML='<section><h2>'+esc(s.name)+'</h2>'+s.items.map((x,j)=>'<hr><div class="row">'+esc(x.name)+' • '+money(x.price)+'<div><button onclick="change('+j+',1)">+</button> <span id="q'+j+'">۰</span> <button onclick="change('+j+',-1)">−</button></div></div>').join('')+'</section><form onsubmit="event.preventDefault();buy(this)"><input required id="phone" placeholder="موبایل مثل 09123456789" pattern="09[0-9]{9}"><input required maxlength="400" id="address" placeholder="نشانی کامل در سقز"><p>ارسال '+money(s.delivery)+'</p><button class="on" disabled id="pay">سبد خالی</button></form>'
+}
+function total(){return s.delivery+q.reduce((a,n,i)=>a+n*s.items[i].price,0)}
+function change(j,n){q[j]=Math.min(30,Math.max(0,q[j]+n));el('q'+j).textContent=money(q[j]);el('pay').disabled=!q.some(Boolean);el('pay').textContent='ثبت سفارش • '+money(total())}
+async function buy(form){
+ const btn=el('pay');btn.disabled=true
+ try{const o=await api('buy',{shop:s.id,qty:q,total:total(),phone:el('phone').value,address:el('address').value})
+ app.innerHTML='<section>سفارش ثبت شد. کد پیگیری را نگه دارید.<p style="overflow-wrap:anywhere">'+o.id+'</p><button onclick="home()">بازگشت</button></section>'}finally{btn.disabled=false}
+}
+async function admin(){
+ if(!key){app.innerHTML='<form onsubmit="event.preventDefault();key=el(\'pass\').value;admin()"><input type=password required id=pass placeholder="کلید مدیریت"><button>ورود</button></form>';return}
+ try{data=await api('admin',{key})}catch(e){key='';admin();throw e}
+ app.innerHTML='<section><button onclick="admin()">تازه‌سازی سفارش‌ها</button><button onclick="edit()">رستوران جدید</button><button onclick="logs()">تاریخچه تغییرات</button><button onclick="updates()">به‌روزرسانی‌ها</button><button onclick="home()">خروج</button><hr>'+data.shops.map((x,i)=>'<button onclick="edit('+i+')">'+esc(x.name)+'</button>').join('')+'</section><div id="panel"></div>'
+ el('panel').innerHTML=data.orders.map((o,i)=>'<article><b>'+esc(o.shop)+' • '+o.status+'</b><br>'+new Date(o.at).toLocaleString('fa-IR')+'<br>'+o.items.map(x=>esc(x.name)+' × '+x.qty).join('، ')+'<br>'+o.phone+' • '+esc(o.address)+'<br>جمع '+money(o.total)+' • کمیسیون در صورت تحویل '+money(o.commission)+'<hr>'+(({'جدید':['تأیید','لغو'],'تأیید':['ارسال','لغو'],'ارسال':['تحویل','لغو']})[o.status]||[]).map(t=>'<button onclick="updateOrder('+i+',this.textContent)">'+t+'</button>').join('')+'</article>').join('')||'سفارشی ثبت نشده'
+}
+async function updateOrder(i,status){await api('status',{key,id:data.orders[i].id,status});admin()}
+function updates(){el('panel').innerHTML='<section>نسخه فعال '+data.version+data.releases.map(r=>'<hr>'+esc(r.id)+' • '+esc(r.notes)).join('')+'<hr>نصب نسخه جدید از طریق سرور انجام می‌شود.</section>'}
+async function logs(before){
+ const rows=await api('history',{key,before})
+ el('panel').innerHTML=rows.map(r=>'<article>'+r.seq+' • '+r.at+' UTC • '+esc(r.kind)+'<br>'+esc(r.actor)+'<details><summary>قبل و بعد</summary><pre dir="ltr" style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc([r.previous,r.current].map(x=>JSON.stringify(JSON.parse(x),null,2)).join('\n↓\n'))+'</pre></details></article>').join('')+(rows.length===50?'<button onclick="logs('+rows.at(-1).seq+')">قدیمی‌تر</button>':'پایان')
+}
+function edit(i){
+ const x=data.shops[i]||{items:[],name:'',delivery:0,fee:0,rate:0}
+ el('panel').innerHTML='<form id="shop">'+[['name','نام'],['delivery','ارسال'],['rate','درصد پس از ماه اول'],['fee','اشتراک ماهانه']].map(([k,t])=>'<label>'+t+'<input required name="'+k+'" value="'+esc(x[k])+'" '+(k==='name'?'':'type=number min=0')+'></label>').join('')+'<select name="mode"><option value="percent">درصدی</option><option value="fixed" '+(x.mode==='fixed'?'selected':'')+'>ثابت از ماه اول</option></select><label>منو، هر خط نام و قیمت مثل کباب|150000<textarea required name="items" rows="6" style="width:100%">'+esc(x.items.map(y=>y.name+'|'+y.price).join('\n'))+'</textarea></label><label><input style="width:auto" type=checkbox name=open '+(x.open?'checked':'')+'> فعال</label><button class="on">ذخیره</button></form>'
+ el('shop').onsubmit=async e=>{e.preventDefault();let b=Object.fromEntries(new FormData(e.target));await api('shop',{...b,key,id:x.id,open:!!b.open,rate:+b.rate,fee:+b.fee,delivery:+b.delivery,items:b.items.trim().split('\n').map(l=>{let [name,p]=l.split('|');return {name,price:+p}})});admin()}
+}
+home()
+</script></html>
+

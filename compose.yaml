@@ -1,0 +1,19 @@
+services:
+  food:
+    image: node:24-alpine
+    working_dir: /app
+    command: ["node", "server.mjs"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      ADMIN_KEY: ${ADMIN_KEY:?Set ADMIN_KEY in .env}
+      DB_PATH: /data/food.db
+    volumes:
+      - ./server.mjs:/app/server.mjs:ro
+      - ./index.html:/app/index.html:ro
+      - food_data:/data
+volumes:
+  food_data:
+
+
