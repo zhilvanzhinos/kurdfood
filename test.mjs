@@ -284,6 +284,118 @@ try {
   assert.ok(
     !JSON.stringify(await post("history", { key })).includes(gatewaySecret),
   );
+  const future = Date.now() + 86400000;
+  const event = {
+    shop: id,
+    type: "مراسم هفتگی",
+    capacity: 8,
+    start: future,
+    price: 200000,
+    title: "جشن",
+    description: "شام",
+  };
+  await post("eventSave", { ...event, token: other }, 400);
+  const weekly = await post("eventSave", { ...event, token });
+  const cake = await post("eventSave", { ...event, type: "تولد", token });
+  assert.equal(
+    (await post("catalog")).events.find((x) => x.id === weekly.id).slots.length,
+    12,
+  );
+  const request = await post("booking", {
+    id: weekly.id,
+    time: future,
+    count: 6,
+    token: other,
+  });
+  assert.equal(request.total, 1200000);
+  assert.ok(
+    (await post("booking", { id: cake.id, time: future, count: 3, token }))
+      .error,
+  );
+  await post(
+    "reservationStatus",
+    { id: request.id, token: other, status: "تأیید" },
+    400,
+  );
+  await post("reservationStatus", { id: request.id, token, status: "تأیید" });
+  await post("reservationStatus", {
+    id: request.id,
+    token: other,
+    status: "لغو",
+  });
+  assert.equal((await post("catalog")).events[0].slots[0].left, 8);
+  const ad = await post("adSave", {
+    key,
+    shop: id,
+    start: 1,
+    end: future,
+    cost: 500,
+    title: "ویژه",
+    featured: true,
+  });
+  await post("impression", { id: ad.id, click: true });
+  assert.equal((await post("campaigns", { key })).ads[0].clicks, 1);
+  await post("disable", { key, id: ad.id, kind: "ad" });
+  assert.equal((await post("catalog")).ads.length, 0);
+  await post("features", {
+    key,
+    booking: true,
+    ads: true,
+    club: true,
+    coupons: true,
+    points: 1,
+    invite: 100,
+    birthday: 0,
+  });
+  const referral = (await post("club", { token })).code;
+  await post("clubSave", { token: other, ref: referral });
+  await post("couponSave", {
+    key,
+    code: "HELLO",
+    kind: "delivery",
+    min: 1,
+    value: 0,
+    limit: 10,
+    end: future,
+    first: true,
+    share: 100,
+  });
+  const trial = {
+    ...order,
+    token: other,
+    phone: "09120000001",
+    pin,
+    coupon: "hello",
+    total: 100,
+  };
+  assert.equal((await post("estimate", trial)).total, 100);
+  const first = await post("buy", trial);
+  assert.ok((await post("estimate", trial)).error);
+  for (const status of ["تأیید", "ارسال", "تحویل"])
+    await post("status", { key, id: first.id, status, received: 100 });
+  assert.equal((await post("club", { token: other })).balance, 100);
+  assert.equal((await post("club", { token })).balance, 100);
+  assert.equal(
+    (await post("estimate", { ...order, pin, useCredit: true })).total,
+    20,
+  );
+  await post("features", {
+    key,
+    booking: false,
+    ads: false,
+    club: false,
+    coupons: false,
+    points: 0,
+    invite: 0,
+    birthday: 0,
+  });
+  assert.equal((await post("catalog")).events.length, 0);
+  await post(
+    "booking",
+    { id: weekly.id, time: future, count: 1, token: other },
+    400,
+  );
+  assert.ok((await post("estimate", { ...order, pin, coupon: "HELLO" })).error);
   await post("logout", { token });
   await post("me", { token }, 400);
   console.log("Integration passed");

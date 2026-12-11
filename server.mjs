@@ -36,7 +36,12 @@ function save(kind, obj, actor) {
     db.prepare(
       "INSERT INTO history(actor,kind,id,previous,current) VALUES(?,?,?,?,?)",
     ).run(actor, kind, obj.id, audit(old), audit(obj));
+    if (kind === "order") award(obj);
     if (!outer) db.exec("COMMIT");
+    if (kind === "order" && old?.status !== obj.status) {
+      baskets.delete(obj.phone);
+      queueMicrotask(() => notifyCustomer(obj.phone, "status", obj.status));
+    }
   } catch (e) {
     if (!outer) db.exec("ROLLBACK");
     throw e;
@@ -152,10 +157,10 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.6.0";
+const version = "0.7.0";
 save(
   "release",
-  { id: version, notes: "زیبال، کیف پول، گزارش مالی و برداشت" },
+  { id: version, notes: "رزرو، تولد، برنامه هفتگی، تبلیغات و باشگاه" },
   "system",
 );
 function check(ok) {
@@ -276,8 +281,8 @@ function shares(o) {
   const driver = o.courier === "platform" ? o.shipping?.fee || 0 : 0;
   return {
     driver,
-    platform: o.commission,
-    restaurant: o.total - driver - o.commission,
+    platform: o.commission - (o.subsidy || 0),
+    restaurant: o.total - driver - o.commission + (o.subsidy || 0),
   };
 }
 function ledger(user, shop) {
@@ -410,7 +415,9 @@ async function verifyPayment(track) {
         if (order) {
           const current = get("shop", order.shopId);
           const expired =
-            Date.now() - Date.parse(p.at) > 1800000 || !active(current);
+            Date.now() - Date.parse(p.at) > 1800000 ||
+            !active(current) ||
+            !validOffer(order);
           save(
             "order",
             {
@@ -445,6 +452,494 @@ function ibanValid(n) {
   if (!/^IR\d{24}$/.test(n)) return false;
   return BigInt(n.slice(4) + "1827" + n.slice(2, 4)) % 97n === 1n;
 }
+
+const features = () =>
+  get("features", "main") || {
+    booking: true,
+    ads: true,
+    club: false,
+    coupons: false,
+    sms: false,
+    points: 0,
+    invite: 0,
+    birthday: 0,
+  };
+const types = ["میز", "تولد", "مراسم هفتگی"];
+const day = 86400000;
+function occasions(event) {
+  const slots = [];
+  for (let i = 0; i <= (event.repeat ? 11 : 0); i++) {
+    const time = event.start + i * 7 * day;
+    if (time > Date.now() && time < Date.now() + 366 * day) {
+      const used = list("booking")
+        .filter(
+          (b) =>
+            b.shop === event.shop &&
+            b.time === time &&
+            !["لغو", "رد"].includes(b.status),
+        )
+        .reduce((a, b) => a + b.count, 0);
+      slots.push({ time, left: Math.max(0, event.capacity - used) });
+    }
+  }
+  return slots;
+}
+function running(x) {
+  return !x.disabled && x.start <= Date.now() && Date.now() < x.end;
+}
+function catalog() {
+  const flags = features();
+  const shops = new Map(
+    list("shop")
+      .filter(listed)
+      .map((x) => [x.id, x]),
+  );
+  const events = flags.booking
+    ? list("event")
+        .filter((x) => shops.has(x.shop) && !x.disabled)
+        .map((x) => ({ ...x, slots: occasions(x) }))
+        .filter((x) => x.slots.length)
+    : [];
+  const ads = flags.ads
+    ? list("ad")
+        .filter((x) => running(x) && shops.has(x.shop))
+        .map(({ id, shop, title, image, end, featured }) => ({
+          id,
+          shop,
+          title,
+          image,
+          end,
+          featured,
+        }))
+    : [];
+  return {
+    events,
+    ads,
+    club: flags.club,
+    coupons: flags.coupons,
+    sms: flags.sms,
+  };
+}
+function bookingApi(path, b, user, admin, mine) {
+  const own = (id) => admin || mine().some((s) => s.id === id);
+  const flags = features();
+  if (path === "/catalog") return catalog();
+  if (path === "/eventSave") {
+    const shop = get("shop", str(b.shop));
+    check(
+      shop &&
+        own(shop.id) &&
+        types.includes(b.type) &&
+        amount(b.capacity, 1000) > 0,
+    );
+    check(
+      amount(b.start, Number.MAX_SAFE_INTEGER) > Date.now() &&
+        b.start < Date.now() + 366 * day,
+    );
+    const repeat = b.type === "مراسم هفتگی" || b.repeat === true;
+    const event = {
+      id: randomUUID(),
+      shop: shop.id,
+      type: b.type,
+      title: str(b.title, 70),
+      description: str(b.description, 600),
+      price: amount(b.price),
+      image: photo(b.image) || shop.image,
+      start: b.start,
+      repeat,
+      capacity: b.capacity,
+    };
+    const times = new Set(occasions(event).map((x) => x.time));
+    const conflict = list("event").find(
+      (x) =>
+        x.shop === shop.id &&
+        !x.disabled &&
+        occasions(x).some((t) => times.has(t.time)) &&
+        x.capacity !== event.capacity,
+    );
+    if (conflict)
+      return { error: "ظرفیت سانس‌های هم‌زمان در یک رستوران باید یکسان باشد." };
+    save("event", event, admin ? "admin" : user);
+    return event;
+  }
+  if (path === "/booking") {
+    check(user && flags.booking);
+    const x = get("event", str(b.id));
+    check(
+      x &&
+        !x.disabled &&
+        listed(get("shop", x.shop)) &&
+        amount(b.count, 1000) > 0,
+    );
+    const slot = occasions(x).find((s) => s.time === b.time);
+    if (!slot || slot.left < b.count)
+      return { error: "ظرفیت کافی نیست. سانس دیگری انتخاب کنید." };
+    if (
+      list("booking").some(
+        (y) =>
+          y.phone === user &&
+          y.time === b.time &&
+          y.shop === x.shop &&
+          !["لغو", "رد"].includes(y.status),
+      )
+    )
+      return { error: "برای این سانس رزرو دارید." };
+    const y = {
+      id: randomUUID(),
+      event: x.id,
+      shop: x.shop,
+      restaurant: get("shop", x.shop).name,
+      title: x.title,
+      phone: user,
+      time: b.time,
+      count: b.count,
+      total: b.count * x.price,
+      note: b.note ? str(b.note, 200) : "",
+      status: "درخواست",
+      at: Date.now(),
+    };
+    save("booking", y, user);
+    return y;
+  }
+  if (path === "/reservations") {
+    check(user || admin);
+    if (b.mine) {
+      check(user);
+      return list("booking").filter((x) => x.phone === user);
+    }
+    return {
+      events: list("event").filter((x) => own(x.shop)),
+      bookings: list("booking").filter((x) => own(x.shop)),
+    };
+  }
+  if (path === "/reservationStatus") {
+    const y = get("booking", str(b.id));
+    check(y);
+    const staff = own(y.shop);
+    check(
+      staff || (user === y.phone && b.status === "لغو" && y.time > Date.now()),
+    );
+    check(
+      { درخواست: ["تأیید", "رد", "لغو"], تأیید: ["لغو", "حضور"] }[
+        y.status
+      ]?.includes(b.status),
+    );
+    if (b.status === "حضور") check(Date.now() >= y.time);
+    if (b.status === "تأیید") check(y.time > Date.now());
+    save("booking", { ...y, status: b.status }, admin ? "admin" : user);
+    return true;
+  }
+  if (path === "/disable") {
+    check(["ad", "event", "coupon"].includes(b.kind));
+    const x = get(b.kind, str(b.id));
+    check(x && (admin || (b.kind === "event" && own(x.shop))));
+    save(b.kind, { ...x, disabled: true }, admin ? "admin" : user);
+    return true;
+  }
+  if (path === "/adSave") {
+    check(
+      admin &&
+        get("shop", str(b.shop)) &&
+        b.end > b.start &&
+        b.end > Date.now(),
+    );
+    const ad = {
+      id: randomUUID(),
+      shop: b.shop,
+      title: str(b.title, 70),
+      image: photo(b.image) || get("shop", b.shop).image,
+      start: amount(b.start, Number.MAX_SAFE_INTEGER),
+      end: amount(b.end, Number.MAX_SAFE_INTEGER),
+      cost: amount(b.cost),
+      featured: b.featured === true,
+    };
+    save("ad", ad, "admin");
+    return ad;
+  }
+  if (path === "/impression") {
+    const ad = get("ad", str(b.id));
+    check(ad && running(ad) && flags.ads);
+    const field = b.click ? "clicks" : "views";
+    db.prepare(
+      "INSERT INTO counters VALUES(?,?,1) ON CONFLICT(id,field) DO UPDATE SET n=n+1",
+    ).run(ad.id, field);
+    return true;
+  }
+  if (path === "/campaigns") {
+    check(admin);
+    return {
+      flags,
+      ads: list("ad").map((x) => ({
+        ...x,
+        ...Object.fromEntries(
+          db
+            .prepare("SELECT field,n FROM counters WHERE id=?")
+            .all(x.id)
+            .map((r) => [r.field, r.n]),
+        ),
+        orders: list("order").filter(
+          (o) => o.ad === x.id && o.status === "تحویل",
+        ).length,
+      })),
+      coupons: list("coupon"),
+    };
+  }
+  if (path === "/features") {
+    check(admin);
+    const next = { id: "main" };
+    for (const f of ["booking", "ads", "club", "coupons", "sms"])
+      next[f] = b[f] === true;
+    for (const f of ["points", "invite", "birthday"])
+      next[f] = amount(b[f], 1000000);
+    for (const f of ["welcome", "status", "cart", "bulk"])
+      next[f] = b[f] ? str(b[f]) : "";
+    save("features", next, "admin");
+    return true;
+  }
+}
+db.exec(
+  "CREATE TABLE IF NOT EXISTS counters(id TEXT,field TEXT,n INTEGER,PRIMARY KEY(id,field))",
+);
+function clubAccount(phone) {
+  let x = get("club", phone);
+  if (!x) {
+    x = {
+      id: phone,
+      code: randomUUID().replaceAll("-", "").slice(0, 12),
+      consent: false,
+    };
+    save("club", x, phone);
+  }
+  const orders = list("order"),
+    done = orders.filter((o) => o.phone === phone && o.status === "تحویل");
+  const points = done.reduce((a, o) => a + (o.points || 0), 0);
+  const gifts = list("gift")
+    .filter((g) => g.phone === phone)
+    .reduce((a, g) => a + g.amount, 0);
+  const used = orders
+    .filter((o) => o.phone === phone && o.status !== "لغو")
+    .reduce((a, o) => a + (o.credit || 0), 0);
+  return {
+    ...x,
+    points,
+    balance: gifts + points * 100 - used,
+    level:
+      points >= 1000
+        ? "VIP"
+        : points >= 500
+          ? "طلایی"
+          : points >= 100
+            ? "نقره‌ای"
+            : "برنزی",
+  };
+}
+function award(o) {
+  if (
+    o?.status !== "تحویل" ||
+    !features().club ||
+    list("order").some(
+      (t) => t.id !== o.id && t.status === "تحویل" && t.phone === o.phone,
+    )
+  )
+    return;
+  const x = get("club", o.phone);
+  if (x?.referrer && !get("gift", "invite-" + o.phone)) {
+    const amount = features().invite;
+    if (amount)
+      for (const [prefix, phone] of [
+        ["invite-", o.phone],
+        ["friend-", x.referrer],
+      ])
+        save("gift", { id: prefix + o.phone, phone, amount }, "system");
+  }
+}
+function offer(o) {
+  const f = features();
+  let discount = 0,
+    credit = 0,
+    subsidy = 0;
+  if (o.coupon) {
+    const c = get("coupon", o.coupon);
+    const orders = list("order").filter((x) => x.status !== "لغو");
+    if (
+      !f.coupons ||
+      !c ||
+      !running(c) ||
+      (c.shop && c.shop !== o.shopId) ||
+      (c.zone && c.zone !== o.shipping.zone) ||
+      o.subtotal < c.min ||
+      (c.first && orders.some((x) => x.phone === o.phone)) ||
+      orders.some((x) => x.coupon === c.id && x.phone === o.phone) ||
+      orders.filter((x) => x.coupon === c.id).length >= c.limit
+    )
+      return null;
+    discount =
+      c.kind === "delivery"
+        ? o.shipping.fee
+        : Math.min(
+            o.subtotal,
+            c.kind === "percent"
+              ? Math.floor((o.subtotal * c.value) / 100)
+              : c.value,
+          );
+    if (!discount) return null;
+    subsidy = Math.round((discount * c.share) / 100);
+  }
+  if (o.useCredit) {
+    if (!f.club) return null;
+    credit = Math.min(
+      clubAccount(o.phone).balance,
+      o.subtotal + o.shipping.fee - discount - 1,
+    );
+    if (credit <= 0) return null;
+    subsidy += credit;
+  }
+  const total = o.subtotal + o.shipping.fee - discount - credit;
+  if (total < 1 || o.subtotal - o.commission < discount + credit - subsidy)
+    return null;
+  return { total, discount, credit, subsidy };
+}
+function validOffer(o) {
+  if (!o.coupon && !o.useCredit) return true;
+  const now = offer(o);
+  return now && now.total === o.total && now.subsidy === o.subsidy;
+}
+function clubApi(path, b, user, admin) {
+  const f = features();
+  if (path === "/couponSave") {
+    check(
+      admin &&
+        ["fixed", "delivery", "percent"].includes(b.kind) &&
+        amount(b.limit) > 0 &&
+        b.end > Date.now(),
+    );
+    const id = str(b.code, 30).toUpperCase();
+    check(!get("coupon", id) && /^[A-Z0-9_-]+$/.test(id));
+    save(
+      "coupon",
+      {
+        id,
+        kind: b.kind,
+        min: amount(b.min),
+        value: amount(b.value, b.kind === "percent" ? 100 : 1e9),
+        share: amount(b.share, 100),
+        first: !!b.first,
+        start: Date.now(),
+        end: amount(b.end, Number.MAX_SAFE_INTEGER),
+        shop: b.shop ? str(b.shop) : "",
+        zone: b.zone ? str(b.zone) : "",
+        limit: b.limit,
+      },
+      "admin",
+    );
+    return true;
+  }
+  if (path === "/club") {
+    check(user);
+    const { referrer, ...rest } = clubAccount(user);
+    return { ...rest, referred: !!referrer };
+  }
+  if (path === "/clubSave") {
+    check(user);
+    const x = get("club", user) || {
+      id: user,
+      code: randomUUID().replaceAll("-", "").slice(0, 12),
+    };
+    if (b.ref && !x.referrer) {
+      const owner = list("club").find((t) => t.code === b.ref);
+      check(
+        f.club &&
+          owner &&
+          owner.id !== user &&
+          owner.referrer !== user &&
+          !list("order").some((o) => o.phone === user && o.status !== "لغو") &&
+          !list("transaction").some((p) => p.phone === user && p.order),
+      );
+      x.referrer = owner.id;
+    }
+    if (!x.birth && b.birth) {
+      check(
+        /^\d{4}-\d\d-\d\d$/.test(b.birth) && Date.parse(b.birth) < Date.now(),
+      );
+      x.birth = b.birth;
+    }
+    const welcome = !x.consent && b.consent && !x.welcomed;
+    if (welcome) x.welcomed = true;
+    x.consent = !!b.consent;
+    save("club", x, user);
+    if (welcome) void notifyCustomer(user, "welcome", site().name);
+    const today = new Date().toLocaleDateString("sv-SE", {
+      timeZone: "Asia/Tehran",
+    });
+    if (
+      f.club &&
+      x.birth &&
+      f.birthday &&
+      x.birth.slice(5) === today.slice(5)
+    ) {
+      const id = today.slice(0, 4) + "-" + user;
+      if (!get("gift", id))
+        save("gift", { id, phone: user, amount: f.birthday }, "system");
+    }
+    return true;
+  }
+  if (path === "/gift") {
+    check(admin && get("member", str(b.phone)) && amount(b.amount) > 0);
+    save(
+      "gift",
+      { id: randomUUID(), phone: b.phone, amount: b.amount },
+      "admin",
+    );
+    return true;
+  }
+}
+async function notifyCustomer(phone, kind, value) {
+  const f = features(),
+    pattern = f[kind];
+  if (
+    !f.sms ||
+    !pattern ||
+    get("member", phone)?.blocked ||
+    !process.env.FARAZ_TOKEN ||
+    !process.env.FARAZ_FROM
+  )
+    return false;
+  if (kind !== "status" && !get("club", phone)?.consent) return false;
+  let ok = false;
+  try {
+    const r = await fetch("https://edge.ippanel.com/v1/api/send", {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(9000),
+      headers: {
+        Authorization: process.env.FARAZ_TOKEN,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        sending_type: "pattern",
+        from_number: process.env.FARAZ_FROM,
+        code: pattern,
+        recipients: ["+98" + phone.slice(1)],
+        params: { [process.env.FARAZ_PARAM || "code"]: value },
+      }),
+    });
+    ok = r.ok && (await r.json()).meta?.status === true;
+  } catch {}
+  save(
+    "notice",
+    { id: randomUUID(), phone, kind, ok, at: Date.now() },
+    "system",
+  );
+  return ok;
+}
+const baskets = new Map();
+setInterval(() => {
+  for (const [phone, x] of baskets)
+    if (Date.now() - x.at > 1800000) {
+      baskets.delete(phone);
+      void notifyCustomer(phone, "cart", x.shop);
+    }
+}, 60000).unref();
 
 function api(path, b, ip) {
   check(b && typeof b === "object" && !Array.isArray(b));
@@ -589,7 +1084,7 @@ function api(path, b, ip) {
       total: o.total,
     };
   }
-  if (path === "/buy") {
+  if (path === "/buy" || path === "/estimate") {
     const payment = b.payment ?? "cash";
     check(
       prepaid({ payment }) || payment === "cash" || (pos && payment === "pos"),
@@ -613,7 +1108,6 @@ function api(path, b, ip) {
     check(
       items.every((x) => !x.sold) &&
         subtotal > 0 &&
-        subtotal + shipping.fee === b.total &&
         /^09[0-9]{9}$/.test(b.phone) &&
         typeof b.phone === "string",
     );
@@ -635,10 +1129,26 @@ function api(path, b, ip) {
       payment,
       total: b.total,
       commission,
-      address: str(b.address, 400),
+      address: path === "/estimate" ? "" : str(b.address, 400),
       phone: b.phone,
       status: "جدید",
     };
+    order.coupon = b.coupon ? str(b.coupon, 30).toUpperCase() : "";
+    order.useCredit = b.useCredit === true;
+    const discount = offer(order);
+    if (!discount)
+      return { error: "تخفیف یا اعتبار برای این سفارش قابل استفاده نیست" };
+    if (path === "/estimate") return discount;
+    check(discount.total === b.total);
+    Object.assign(order, discount);
+    const ad = b.ad && typeof b.ad === "string" ? get("ad", b.ad) : null;
+    if (features().ads && ad && ad.shop === s.id && running(ad))
+      order.ad = ad.id;
+    order.points = features().club
+      ? Math.floor(
+          Math.max(0, subtotal - order.discount - order.credit) / 100000,
+        ) * features().points
+      : 0;
     if (payment === "zibal") return startPayment(user, b.total, order);
     if (payment === "wallet") {
       if (ledger(user, null).balance < b.total)
@@ -651,6 +1161,28 @@ function api(path, b, ip) {
   const a = Buffer.from(String(b.key || "")),
     k = Buffer.from(key);
   const admin = a.length === k.length && timingSafeEqual(a, k);
+  const booking = bookingApi(path, b, user, admin, mine);
+  if (booking !== undefined) return booking;
+  const loyalty = clubApi(path, b, user, admin);
+  if (loyalty !== undefined) return loyalty;
+  if (path === "/basket") {
+    check(user);
+    if (b.shop && get("club", user)?.consent)
+      baskets.set(user, { at: Date.now(), shop: str(b.shop) });
+    else baskets.delete(user);
+    return true;
+  }
+  if (path === "/broadcast" && admin) {
+    check(features().sms && features().bulk);
+    const text = str(b.text, 150);
+    return (async () => {
+      const recipients = list("club").filter((x) => x.consent);
+      let sent = 0;
+      for (const x of recipients)
+        if (await notifyCustomer(x.id, "bulk", text)) sent++;
+      return { sent, total: recipients.length };
+    })();
+  }
   if (path === "/gateway" && admin) {
     const c = get("gateway", "zibal");
     return {
@@ -1098,9 +1630,12 @@ export const server = http
     }
     if (
       req.method === "GET" &&
-      ["/design/font.woff2", "/design/theme.css", "/design/ui.js"].includes(
-        req.url,
-      )
+      [
+        "/design/font.woff2",
+        "/design/theme.css",
+        "/design/ui.js",
+        "/design/events.js",
+      ].includes(req.url)
     ) {
       res.setHeader(
         "Content-Type",
@@ -1138,7 +1673,9 @@ export const server = http
     }
     if (
       req.method === "GET" &&
-      (req.url === "/" || req.url.startsWith("/?payment="))
+      (req.url === "/" ||
+        req.url.startsWith("/?invite=") ||
+        req.url.startsWith("/?payment="))
     ) {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       return res.end(page());

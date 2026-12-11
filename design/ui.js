@@ -82,13 +82,29 @@ async function storefront() {
           .slice(0, 3)
           .map((x) => ({ image: x.image, title: x.name, query: x.name })),
       ];
+  specials();
+  const promoted = catalog.ads.filter((x) =>
+    local.some((y) => y.id === x.shop),
+  );
+  banners.unshift(
+    ...promoted.map((x) => ({
+      ...x,
+      query: local.find((y) => y.id === x.shop).name,
+    })),
+  );
   const hero = el("hero");
   const render = () => {
     const x = banners[slide];
+    if (x.id && x.end <= Date.now()) {
+      home();
+      return;
+    }
+    if (x.id) api("impression", { id: x.id }).catch(() => {});
     hero.innerHTML =
       pic(x.image) +
       '<div class="pitch"><span>سفارش غذا در ' +
       esc(city) +
+      (x.id ? " · تبلیغ" : "") +
       "</span><h2>" +
       esc(x.title) +
       '</h2><button id="discover">مشاهده ' +
@@ -106,6 +122,8 @@ async function storefront() {
         .join("") +
       "</div>";
     el("discover").onclick = () => {
+      clickedAd = x.id || "";
+      if (x.id) api("impression", { id: x.id, click: true }).catch(() => {});
       el("query").value = x.query || "";
       choose(el("cats").firstChild);
       el("grid").scrollIntoView();
@@ -188,6 +206,11 @@ function show() {
         ? distance(a) - distance(b)
         : Number(b.open) - Number(a.open),
   );
+  const featured = (s) =>
+    catalog.ads.some(
+      (a) => a.featured && a.shop === s.id && a.end > Date.now(),
+    );
+  if (!sort) matches.sort((a, b) => Number(featured(b)) - Number(featured(a)));
   el("grid").innerHTML =
     matches
       .map(
@@ -195,6 +218,7 @@ function show() {
           '<article class="card"><div class="cover">' +
           (pic(x.image) || logo) +
           '<span class="badge">' +
+          (featured(x) ? "ویژه • تبلیغ • " : "") +
           (x.open ? "باز" : "بسته") +
           "</span>" +
           (x.discount && x.until > Date.now()
@@ -493,7 +517,9 @@ function invoice(i) {
       )
       .join("<br>") +
     "<hr>ارسال " +
-    money(o.total - o.subtotal) +
+    money(o.shipping?.fee ?? o.total - o.subtotal) +
+    "<br>تخفیف و اعتبار " +
+    money((o.discount || 0) + (o.credit || 0)) +
     "<h3>جمع " +
     money(o.total) +
     " تومان</h3>" +
@@ -632,14 +658,14 @@ function report() {
   for (const o of list) {
     const d = o.courier === "platform" ? o.shipping?.fee || 0 : 0;
     drivers += d;
-    platform += o.commission;
-    rest += o.total - d - o.commission;
+    platform += o.commission - (o.subsidy || 0);
+    rest += o.total - d - o.commission + (o.subsidy || 0);
   }
   el("report").innerHTML =
     '<div class="metrics">' +
     [
       ["سهم رستوران", rest],
-      ["کمیسیون", platform],
+      ["کمیسیون پس از یارانه", platform],
       ["کرایه پیک کوردفود", drivers],
     ]
       .map(

@@ -491,3 +491,36 @@ nav,
     display: none;
   }
 }
+.specials {
+  display: flex;
+  gap: 12px;
+  margin: 12px 0 22px;
+}
+.specials button {
+  flex: 1;
+  background: var(--tint);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 14px;
+  border: 0;
+}
+.specials span {
+  font-size: 26px;
+}
+.specials button:hover {
+  background: var(--brand);
+}
+@media (max-width: 620px) {
+  .specials {
+    gap: 4px;
+  }
+  .specials button {
+    font-size: 12px;
+    flex-direction: column;
+    padding: 7px 2px;
+    gap: 3px;
+    margin: 0;
+  }
+}

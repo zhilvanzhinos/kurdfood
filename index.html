@@ -547,7 +547,11 @@
       vendor = false;
       key = "";
       data = null;
-      [shops, siteInfo] = await Promise.all([api("menu"), api("site")]);
+      [shops, siteInfo, catalog] = await Promise.all([
+        api("menu"),
+        api("site"),
+        api("catalog"),
+      ]);
       await storefront();
     }
     function courierName(v) {
@@ -630,6 +634,7 @@
         "beforeend",
         '<button hidden id="cart" class="on" onclick="document.getElementById(&quot;pay&quot;).scrollIntoView({block:&quot;center&quot;})"></button>',
       );
+      setupPromo();
       checkoutMap();
       const floating = el("cart");
       const observer = new IntersectionObserver(
@@ -728,7 +733,12 @@
         },
       };
     }
-    function updateBill() {
+    function updateBill(keep = false) {
+      if (keep !== true) {
+        promo = null;
+        estimateId++;
+        if (el("saving")) el("saving").textContent = "";
+      }
       const cart = el("cart");
       cart.hidden = !q.some(Boolean);
       cart.textContent =
@@ -836,10 +846,16 @@
     }
 
     function total() {
-      return fee + q.reduce((a, n, i) => a + n * s.items[i].price, 0);
+      return (
+        promo?.total ?? fee + q.reduce((a, n, i) => a + n * s.items[i].price, 0)
+      );
     }
     function change(j, n) {
       q[j] = Math.min(30, Math.max(0, q[j] + n));
+      if (token && catalog.sms)
+        api("basket", { shop: q.some(Boolean) ? s.name : null }).catch(
+          () => {},
+        );
       el("q" + j).textContent = money(q[j]);
       updateBill();
     }
@@ -853,6 +869,9 @@
           courier: s.courier,
           pin,
           qty: q,
+          ad: clickedAd,
+          coupon: promo?.coupon,
+          useCredit: promo?.useCredit,
           payment: el("payment").value,
           total: total(),
           phone: el("phone").value,
@@ -925,6 +944,15 @@
           );
       }
       dashboard(v);
+      app
+        .querySelector("section")
+        .insertAdjacentHTML(
+          "afterbegin",
+          '<button onclick="reservations()">رزروها و مراسم</button>' +
+            (!v
+              ? '<button onclick="campaigns()">تبلیغات و باشگاه</button>'
+              : ""),
+        );
       app
         .querySelector("section")
         .insertAdjacentHTML(
@@ -1229,6 +1257,13 @@
               await api("verify", { phone, code: el("otp").value.trim() })
             ).token;
             sessionStorage.token = token;
+            if (sessionStorage.booking) {
+              const idx = catalog.events.findIndex(
+                (x) => x.id === sessionStorage.booking,
+              );
+              sessionStorage.removeItem("booking");
+              if (idx >= 0) return book(idx);
+            }
             account();
           };
         };
@@ -1239,7 +1274,7 @@
       app.innerHTML =
         "<section>" +
         me.phone +
-        ' <button onclick="logout()">خروج</button><button onclick="wallet()">کیف پول</button><button onclick="drivers()">پنل پیک</button><button id="vendor">' +
+        ' <button onclick="logout()">خروج</button><button onclick="reservations(true)">رزروهای من</button><button onclick="club()">باشگاه و دعوت</button><button onclick="wallet()">کیف پول</button><button onclick="drivers()">پنل پیک</button><button id="vendor">' +
         (me.shops.length ? "پنل رستوران" : "ثبت رستوران") +
         '</button><h3>نشانی‌ها</h3><textarea style="width:100%" rows=3 id="addr" placeholder="هر خط یک نشانی">' +
         esc(profile.addresses.join("\n")) +
@@ -1311,6 +1346,7 @@
       }
     }
   </script>
+  <script src="/design/events.js"></script>
   <script src="/design/ui.js"></script>
   <script>
     landing();
