@@ -41,12 +41,8 @@ function save(kind, obj, actor) {
     throw e;
   }
 }
-const version = "0.3.1";
-save(
-  "release",
-  { id: version, notes: "انتخاب پیک رستوران یا کوردفود و تفکیک کرایه" },
-  "system",
-);
+const version = "0.3.2";
+save("release", { id: version, notes: "نقشه و لینک مقصد نشان" }, "system");
 function check(ok) {
   if (!ok) throw Error("invalid");
 }
@@ -384,14 +380,18 @@ function api(path, b, ip) {
   }
   check(false);
 }
-const html = readFileSync("index.html");
+const mapKey = process.env.NESHAN_WEB_KEY || "";
+const html = readFileSync("index.html", "utf8").replace(
+  "__NESHAN_WEB_KEY__",
+  /^web[.][a-zA-Z0-9._-]+$/.test(mapKey) ? mapKey : "",
+);
 export const server = http
   .createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; img-src 'self' https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+      "default-src 'self'; connect-src 'self' https://*.neshan.org https://*.neshan.ir; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
     );
     if (
       req.method === "GET" &&

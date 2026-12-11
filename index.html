@@ -337,15 +337,37 @@
       requestId = 0,
       zoneDraft = [];
     function mapBox(id, zones, onPick) {
-      const map = L.map(id, { scrollWheelZoom: false }).setView(
-        [36.249, 46.273],
-        13,
-      );
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 19,
-        attribution:
-          '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-      }).addTo(map);
+      const key = "__NESHAN_WEB_KEY__";
+      function unavailable() {
+        const box = el(id);
+        box.style.height = "auto";
+        box.textContent =
+          "نقشه نشان در دسترس نیست. از موقعیت فعلی استفاده کنید.";
+        return {
+          draw() {},
+          locate() {
+            navigator.geolocation?.getCurrentPosition(
+              ({ coords: c }) => onPick({ lat: c.latitude, lng: c.longitude }),
+              () => alert("دسترسی به موقعیت ممکن نیست"),
+            );
+          },
+        };
+      }
+      if (!key || !window.L) return unavailable();
+      let map;
+      try {
+        map = new L.Map(id, {
+          key,
+          maptype: "neshan",
+          poi: true,
+          traffic: false,
+          scrollWheelZoom: false,
+          center: [36.249, 46.273],
+          zoom: 13,
+        });
+      } catch {
+        return unavailable();
+      }
       const layer = L.featureGroup().addTo(map);
       function draw() {
         layer.clearLayers();
@@ -605,11 +627,12 @@
                   money(o.shipping.fee) +
                   " تومان" +
                   (o.shipping.pin
-                    ? '<a target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/?mlat=' +
+                    ? '<a target="_blank" rel="noopener noreferrer" href="https://neshan.org/maps/@' +
                       o.shipping.pin.lat +
-                      "&mlon=" +
+                      "," +
                       o.shipping.pin.lng +
-                      '"> مشاهده مقصد </a>'
+                      ",17z" +
+                      '"> مشاهده در نشان </a>'
                     : "")
                 : "") +
               "<br>جمع " +
@@ -879,10 +902,11 @@
         navigator.geolocation.getCurrentPosition(
           ({ coords: c }) =>
             (el("addr").value +=
-              " https://www.openstreetmap.org/?mlat=" +
+              " https://neshan.org/maps/@" +
               c.latitude +
-              "&mlon=" +
-              c.longitude),
+              "," +
+              c.longitude +
+              ",17z"),
           () => alert("موقعیت در دسترس نیست"),
         );
       el("vendor").onclick = async () => {

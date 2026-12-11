@@ -12,6 +12,7 @@ services:
       FARAZ_FROM: ${FARAZ_FROM:-}
       FARAZ_PATTERN: ${FARAZ_PATTERN:-}
       FARAZ_PARAM: ${FARAZ_PARAM:-code}
+      NESHAN_WEB_KEY: ${NESHAN_WEB_KEY:-}
       DB_PATH: /data/food.db
     volumes:
       - ./server.mjs:/app/server.mjs:ro
