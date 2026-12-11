@@ -8,9 +8,14 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       ADMIN_KEY: ${ADMIN_KEY:?Set ADMIN_KEY in .env}
+      FARAZ_TOKEN: ${FARAZ_TOKEN:-}
+      FARAZ_FROM: ${FARAZ_FROM:-}
+      FARAZ_PATTERN: ${FARAZ_PATTERN:-}
+      FARAZ_PARAM: ${FARAZ_PARAM:-code}
       DB_PATH: /data/food.db
     volumes:
       - ./server.mjs:/app/server.mjs:ro
+      - ./faraz.mjs:/app/faraz.mjs:ro
       - ./index.html:/app/index.html:ro
       - food_data:/data
 volumes:

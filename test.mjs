@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+const key = randomUUID(),
+  phone = "09120000000",
+  real = fetch;
+Object.assign(process.env, {
+  DB_PATH: ":memory:",
+  ADMIN_KEY: key,
+  PORT: "31877",
+  FARAZ_TOKEN: "test",
+  FARAZ_FROM: "+983000505",
+  FARAZ_PATTERN: "test",
+  FARAZ_PARAM: "code",
+});
+let code;
+global.fetch = async (url, opt) => {
+  assert.equal(url, "https://edge.ippanel.com/v1/api/send");
+  code = JSON.parse(opt.body).params.code;
+  return Response.json({ meta: { status: true } });
+};
+const { server } = await import("./server.mjs");
+if (!server.listening) await once(server, "listening");
+async function post(path, b = {}, status = 200) {
+  const r = await real("http://127.0.0.1:31877/" + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(b),
+  });
+  assert.equal(r.status, status, path);
+  return r.json();
+}
+try {
+  async function login(phone) {
+    assert.ok((await post("otp", { phone })).sent);
+    await post("verify", { phone, code: "000000" }, 403);
+    const { token } = await post("verify", { phone, code });
+    await post("verify", { phone, code }, 403);
+    return token;
+  }
+  const token = await login(phone),
+    other = await login("09120000001");
+  await post("register", { token, name: "test" });
+  const { id } = (await post("vendor", { token })).shops[0];
+  const shop = {
+    id,
+    name: "test",
+    open: true,
+    approved: true,
+    minutes: 20,
+    category: "test",
+    delivery: 10,
+    mode: "percent",
+    rate: 8,
+    fee: 90,
+    items: [{ name: "test", price: 100 }],
+  };
+  await post("shop", { ...shop, token: other }, 403);
+  await post("shop", { ...shop, token });
+  assert.equal((await post("menu")).length, 0);
+  await post("shop", { ...shop, key });
+  assert.equal((await post("menu")).length, 1);
+  const order = {
+    shop: id,
+    phone,
+    address: "test",
+    qty: [1],
+    total: 110,
+    token,
+  };
+  await post("buy", { ...order, total: 10 }, 400);
+  const o = await post("buy", order);
+  await post("status", { ...o, status: "تأیید", token: other }, 403);
+  for (const status of ["تأیید", "ارسال", "تحویل"])
+    await post("status", { ...o, status, token });
+  await post("review", { ...o, token, stars: 5, text: "test" });
+  assert.equal((await post("menu"))[0].reviews.length, 1);
+  await post("shop", { ...shop, key, mode: "fixed" });
+  await post("renew", { id, key });
+  assert.ok((await post("history", { key })).length >= 10);
+  await post("logout", { token });
+  await post("me", { token }, 400);
+  console.log("Integration passed");
+} finally {
+  server.close();
+}
