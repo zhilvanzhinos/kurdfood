@@ -695,3 +695,13 @@ nav,
     margin: 0 auto;
   }
 }
+#network {
+  background: #fff1cd;
+  color: #653610;
+  padding: 0.65rem;
+  text-align: center;
+}
+#network[hidden],
+#installApp[hidden] {
+  display: none !important;
+}

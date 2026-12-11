@@ -280,7 +280,8 @@ function tickDeals() {
   }
 }
 setInterval(tickDeals, 1000);
-function dashboard(v) {
+function dashboard(v, refreshOnly = false) {
+  app.querySelector(".dash")?.remove();
   const fmt = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tehran" });
   const date = (o) =>
     fmt.format(new Date(o.collectedAt || o.deliveredAt || o.at));
@@ -346,7 +347,7 @@ function dashboard(v) {
         .join("") +
       "</div></div></div>",
   );
-  if (!v)
+  if (!v && !refreshOnly)
     app
       .querySelector("section")
       .insertAdjacentHTML(
@@ -944,7 +945,18 @@ async function payout(btn, accept) {
 }
 async function landing() {
   const url = new URL(location.href);
-  if (!url.searchParams.has("payment")) return home();
+  if (!url.searchParams.has("payment")) {
+    await home();
+    const id = url.hash.slice(1);
+    const i = shops.findIndex((x) => x.id === id);
+    if (i >= 0) {
+      history.replaceState(null, "", "/");
+      city = shops[i].city;
+      brand();
+      await menu(i);
+    }
+    return;
+  }
   const id = url.searchParams.get("tracking");
   let receipt;
   if (id && token)

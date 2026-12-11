@@ -21,6 +21,7 @@ const get = (k, id) =>
     db.prepare("SELECT data FROM records WHERE kind=? AND id=?").get(k, id)
       ?.data || "null",
   );
+let orderRevision = randomUUID();
 function save(kind, obj, actor) {
   const old = get(kind, obj.id),
     data = JSON.stringify(obj);
@@ -37,7 +38,10 @@ function save(kind, obj, actor) {
       "INSERT INTO history(actor,kind,id,previous,current) VALUES(?,?,?,?,?)",
     ).run(actor, kind, obj.id, audit(old), audit(obj));
     alerts(kind, obj, old);
-    if (kind === "order") award(obj);
+    if (kind === "order") {
+      award(obj);
+      orderRevision = randomUUID();
+    }
     if (!outer) db.exec("COMMIT");
     if (kind === "order" && old?.status !== obj.status) {
       baskets.delete(obj.phone);
@@ -160,12 +164,12 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.8.1";
+const version = "0.9.0";
 save(
   "release",
   {
     id: version,
-    notes: "چاپ آشپزخانه و فاکتور، توضیحات مشتری و اقلام جانبی",
+    notes: "نسخه نصب‌شدنی وب، پیگیری خودکار سفارش و شروع اپ اندروید مشتری",
   },
   "system",
 );
@@ -1215,8 +1219,10 @@ function api(path, b, ip) {
   const mine = () => list("shop").filter((x) => user && x.owner === user);
   if (path === "/me") {
     check(user);
+    if (b.since === orderRevision) return { unchanged: true };
     return {
       phone: user,
+      orderRevision,
       profile: get("profile", user),
       shops: mine(),
       orders: list("order")
@@ -1284,12 +1290,13 @@ function api(path, b, ip) {
     return true;
   }
   if (path === "/vendor") {
-    check(user && mine().length);
+    const owned = mine();
+    check(user && owned.length);
+    if (b.since === orderRevision) return { unchanged: true };
     return {
-      shops: mine(),
-      orders: list("order").filter((o) =>
-        mine().some((x) => x.id === o.shopId),
-      ),
+      shops: owned,
+      orderRevision,
+      orders: list("order").filter((o) => owned.some((x) => x.id === o.shopId)),
     };
   }
 
@@ -1760,8 +1767,11 @@ function api(path, b, ip) {
     );
     return true;
   }
+  if (path === "/admin" && b.since === orderRevision)
+    return { unchanged: true };
   if (path === "/admin")
     return {
+      orderRevision,
       members: list("member"),
       shops: list("shop"),
       drivers: list("driver"),
@@ -1874,10 +1884,12 @@ function api(path, b, ip) {
 const template = readFileSync("index.html", "utf8");
 function page() {
   const mapKey = process.env.NESHAN_WEB_KEY || "";
-  return template.replace(
-    "__NESHAN_WEB_KEY__",
-    /^web[.][a-zA-Z0-9._-]+$/.test(mapKey) ? mapKey : "",
-  );
+  return template
+    .replace("__VERSION__", version)
+    .replace(
+      "__NESHAN_WEB_KEY__",
+      /^web[.][a-zA-Z0-9._-]+$/.test(mapKey) ? mapKey : "",
+    );
 }
 export const server = http
   .createServer(async (req, res) => {
@@ -1887,6 +1899,27 @@ export const server = http
       "Content-Security-Policy",
       "default-src 'self'; connect-src 'self' https://*.neshan.org https://*.neshan.ir; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
     );
+    if (req.method === "GET") {
+      if (req.url === "/version") {
+        res.setHeader("Content-Type", "text/plain");
+        return res.end(version);
+      }
+      const files = new Map([
+        ["/sw.js", "application/javascript"],
+        ["/design/live.js", "application/javascript"],
+        ["/design/app.webmanifest", "application/manifest+json"],
+        ["/design/icon192.png", "image/png"],
+        ["/design/icon512.png", "image/png"],
+      ]);
+      if (files.has(req.url)) {
+        res.setHeader("Content-Type", files.get(req.url));
+        return res.end(
+          readFileSync(
+            req.url === "/sw.js" ? "design/sw.js" : req.url.slice(1),
+          ),
+        );
+      }
+    }
     if (req.method === "GET" && /^\/media\/[a-f0-9-]{36}$/.test(req.url)) {
       const img = db
         .prepare("SELECT bytes FROM media WHERE id=?")

@@ -4,6 +4,10 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>کوردفود سقز</title>
+  <link rel="manifest" href="/design/app.webmanifest" />
+  <meta name="theme-color" content="#c52c46" />
+  <meta name="release" content="__VERSION__" />
+  <link rel="apple-touch-icon" href="/design/icon192.png" />
   <link rel="stylesheet" href="/leaflet/leaflet.css" />
   <script src="/leaflet/leaflet.js"></script>
   <style>
@@ -167,7 +171,9 @@
     }
   </style>
   <link rel="stylesheet" href="/design/theme.css" />
+  <aside id="network" role="status" hidden></aside>
   <header>
+    <button id="installApp" hidden>نصب کوردفود</button>
     <strong id="brand" onclick="home()">کوردفود</strong
     ><select
       aria-label="شهر"
@@ -212,7 +218,20 @@
       q,
       data;
     async function api(path, body = {}) {
+      const readOnly = [
+        "vendor",
+        "admin",
+        "menu",
+        "track",
+        "me",
+        "site",
+        "catalog",
+      ].includes(path);
       const r = await fetch("/" + path, {
+        signal:
+          readOnly && AbortSignal.timeout
+            ? AbortSignal.timeout(15000)
+            : undefined,
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...body, token }),
@@ -566,7 +585,11 @@
           : "پیک ثبت نشده";
     }
     async function track() {
-      const o = await api("track", { id: el("code").value });
+      const box = el("state"),
+        id = el("code").value;
+      const o = await api("track", { id });
+      if (box !== el("state") || id !== el("code").value) return;
+      box.dataset.tracked = id;
       el("state").textContent =
         o.status +
         " • " +
@@ -903,7 +926,7 @@
         app.innerHTML =
           '<section>سفارش ثبت شد. کد پیگیری را نگه دارید.<p style="overflow-wrap:anywhere">' +
           o.id +
-          '</p><button onclick="home()">بازگشت</button></section>';
+          '</p><button onclick="account()">پیگیری زنده سفارش</button><button onclick="home()">بازگشت</button></section>';
       } finally {
         if (btn === el("pay")) updateBill();
       }
@@ -938,20 +961,6 @@
         const buttons = app.querySelectorAll("section button");
         for (let j of [1, 2, 3]) buttons[j].remove();
         buttons[4].onclick = logout;
-        let last = data.orders[0]?.id;
-        timer = setInterval(async () => {
-          let d = await api("vendor");
-          if (vendor && d.orders[0]?.id !== last) {
-            last = d.orders[0]?.id;
-            let osc = context?.createOscillator();
-            if (osc) {
-              osc.connect(context.destination);
-              osc.start();
-              osc.stop(context.currentTime + 0.4);
-            }
-            alert("سفارش جدید، فهرست را تازه کنید");
-          }
-        }, 15000);
       }
       if (!v) {
         manageDrivers();
@@ -988,6 +997,13 @@
             ? '<button onclick="wallet(data.shops[0].id)">مطالبات و برداشت</button>'
             : '<button onclick="finance()">امور مالی و زیبال</button>',
         );
+      app
+        .querySelector("section")
+        .insertAdjacentHTML("beforeend", '<div id="sales"></div>');
+      paintPanel();
+    }
+    function paintPanel() {
+      const v = vendor;
       const sold = data.orders.filter((o) => o.status === "تحویل");
       const fares = (type) =>
         money(
@@ -995,20 +1011,19 @@
             .filter((o) => o.courier === type)
             .reduce((a, o) => a + o.shipping.fee, 0),
         );
-      app
-        .querySelector("section")
-        .insertAdjacentHTML(
-          "beforeend",
-          "<p>فروش تحویل شده " +
-            money(sold.reduce((a, o) => a + o.subtotal, 0)) +
-            "<br>کرایه پیک رستوران " +
-            fares("restaurant") +
-            " • کرایه پیک کوردفود " +
-            fares("platform") +
-            "<br>کمیسیون " +
-            money(sold.reduce((a, o) => a + o.commission, 0)) +
-            "</p>",
-        );
+      el("sales").innerHTML = "";
+      el("sales").insertAdjacentHTML(
+        "beforeend",
+        "<p>فروش تحویل شده " +
+          money(sold.reduce((a, o) => a + o.subtotal, 0)) +
+          "<br>کرایه پیک رستوران " +
+          fares("restaurant") +
+          " • کرایه پیک کوردفود " +
+          fares("platform") +
+          "<br>کمیسیون " +
+          money(sold.reduce((a, o) => a + o.commission, 0)) +
+          "</p>",
+      );
       el("panel").innerHTML =
         data.orders
           .map(
@@ -1086,6 +1101,7 @@
               "</article>",
           )
           .join("") || "سفارشی ثبت نشده";
+      el("panel").firstChild.liveOrders = true;
     }
     async function updateOrder(i, status) {
       const o = data.orders[i];
@@ -1327,32 +1343,9 @@
           )
           .join("") +
         "</section><h3>سفارش‌های من</h3>" +
-        me.orders
-          .map(
-            (o, i) =>
-              "<article>" +
-              esc(o.shop) +
-              " • " +
-              money(o.total) +
-              " • " +
-              courierName(o.courier) +
-              " • " +
-              o.status +
-              " • " +
-              paymentText(o) +
-              '<button data-id="' +
-              o.id +
-              '" onclick="orderChat(this.dataset.id)">پیام به رستوران</button>' +
-              orderDetails(o) +
-              (o.driver && o.status === "ارسال"
-                ? '<button onclick="live(' + i + ')">موقعیت پیک</button>'
-                : "") +
-              (o.status === "تحویل"
-                ? '<button onclick="review(' + i + ')">ثبت نظر</button>'
-                : "") +
-              "</article>",
-          )
-          .join("");
+        '<div id="myOrders">' +
+        customerRows() +
+        "</div>";
       el("save").onclick = async () => {
         profile.addresses = el("addr").value.split("\n").filter(Boolean);
         await api("profile", profile);
@@ -1381,6 +1374,34 @@
         }
       };
     }
+    function customerRows() {
+      return me.orders
+        .map(
+          (o, i) =>
+            "<article>" +
+            esc(o.shop) +
+            " • " +
+            money(o.total) +
+            " • " +
+            courierName(o.courier) +
+            " • " +
+            o.status +
+            " • " +
+            paymentText(o) +
+            '<button data-id="' +
+            o.id +
+            '" onclick="orderChat(this.dataset.id)">پیام به رستوران</button>' +
+            orderDetails(o) +
+            (o.driver && o.status === "ارسال"
+              ? '<button onclick="live(' + i + ')">موقعیت پیک</button>'
+              : "") +
+            (o.status === "تحویل"
+              ? '<button onclick="review(' + i + ')">ثبت نظر</button>'
+              : "") +
+            "</article>",
+        )
+        .join("");
+    }
     async function review(i) {
       let stars = +prompt("امتیاز 1 تا 5"),
         text = prompt("نظر شما");
@@ -1393,7 +1414,8 @@
   <script src="/design/connect.js"></script>
   <script src="/design/events.js"></script>
   <script src="/design/ui.js"></script>
+  <script src="/design/live.js"></script>
   <script>
-    landing();
+    landing().catch(connectionError);
   </script>
 </html>

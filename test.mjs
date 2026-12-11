@@ -32,6 +32,26 @@ async function post(path, b = {}, status = 200) {
   return r.json();
 }
 try {
+  const base = "http://127.0.0.1:31877";
+  const manifest = await (await real(base + "/design/app.webmanifest")).json();
+  assert.equal(manifest.display, "standalone");
+  const worker = await real(base + "/sw.js");
+  assert.match(worker.headers.get("content-type"), /javascript/);
+  const version = await (await real(base + "/version")).text();
+  assert.ok((await worker.text()).includes("kurdfood-" + version));
+  assert.ok(
+    (await (await real(base)).text()).includes(
+      'name="release" content="' + version + '"',
+    ),
+  );
+  for (const icon of manifest.icons) {
+    const r = await real(base + icon.src);
+    assert.equal(r.headers.get("content-type"), "image/png");
+    assert.equal(
+      Buffer.from(await r.arrayBuffer()).readUInt32BE(16),
+      parseInt(icon.sizes),
+    );
+  }
   async function login(phone) {
     assert.ok((await post("otp", { phone })).sent);
     await post("verify", { phone, code: "000000" }, 403);
@@ -70,7 +90,11 @@ try {
     token,
   };
   await post("buy", { ...order, total: 10 }, 400);
+  const { orderRevision: since } = await post("vendor", { token });
+  assert.deepEqual(await post("vendor", { token, since }), { unchanged: true });
+  await post("vendor", { token: other, since }, 400);
   const o = await post("buy", order);
+  assert.equal((await post("vendor", { token, since })).orders[0].id, o.id);
   await post("status", { ...o, status: "تأیید", token: other }, 403);
   for (const status of ["تأیید", "ارسال", "تحویل"])
     await post("status", { ...o, status, token, received: 110 });
