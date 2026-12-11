@@ -510,3 +510,265 @@ function toggleTheme() {
   theme();
 }
 theme();
+function prepaid(o) {
+  return o.payment === "wallet" || o.payment === "zibal";
+}
+async function wallet(shop = null) {
+  const info = await api("money", { shop });
+  app.innerHTML =
+    '<section><button onclick="' +
+    (shop ? "admin(true)" : "account()") +
+    '">بازگشت</button><h2>' +
+    (shop ? "مطالبات فروش آنلاین" : "کیف پول من") +
+    "</h2><h2>" +
+    money(info.balance) +
+    " تومان</h2><small>" +
+    (shop
+      ? "فقط سهم فروشگاه از سفارش‌های پیش‌پرداخت تحویل‌شده"
+      : "موجودی قابل استفاده در سفارش بعدی") +
+    "</small>" +
+    (info.enabled && !shop
+      ? '<form id="topup"><label>مبلغ شارژ به تومان<input type="number" min="10000" max="50000000" value="100000" required></label><button class="on">شارژ با زیبال</button></form>'
+      : "") +
+    (info.balance > 0
+      ? '<form id="withdraw"><h3>درخواست برداشت</h3><input type="number" min="1" max="' +
+        info.balance +
+        '" placeholder="تومان" required><input dir="ltr" placeholder="IR…" pattern="IR[0-9]{24}" maxlength="26" required><button>ثبت درخواست برداشت</button></form>'
+      : "") +
+    "<h3>گردش حساب</h3>" +
+    info.pending
+      .map(
+        (p) =>
+          "<p>تأیید نشده • " +
+          money(p.total) +
+          ' تومان <button onclick="recheck(this)" data-id="' +
+          p.id +
+          '">بررسی زیبال</button></p>',
+      )
+      .join("") +
+    (info.entries
+      .map(
+        (x) =>
+          "<article>" +
+          esc(x.label) +
+          " • " +
+          money(x.amount) +
+          " تومان<br><small>" +
+          new Date(x.at).toLocaleString("fa-IR") +
+          " " +
+          esc(x.receipt || "") +
+          "</small></article>",
+      )
+      .join("") || "<p>هنوز تراکنشی ثبت نشده است.</p>") +
+    "</section>";
+  if (el("topup"))
+    el("topup").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      f.elements[1].disabled = true;
+      try {
+        const p = await api("charge", { amount: +f.elements[0].value });
+        location.assign(p.redirect);
+      } finally {
+        f.elements[1].disabled = false;
+      }
+    };
+  if (el("withdraw"))
+    el("withdraw").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      if (
+        !confirm(
+          "مبلغ تا بررسی مدیر از موجودی قابل استفاده کم می‌شود. ادامه می‌دهید؟",
+        )
+      )
+        return;
+      f.elements[2].disabled = true;
+      try {
+        await api("withdraw", {
+          shop,
+          amount: +f.elements[0].value,
+          iban: f.elements[1].value,
+        });
+        wallet(shop);
+      } finally {
+        f.elements[2].disabled = false;
+      }
+    };
+}
+async function recheck(btn) {
+  btn.disabled = true;
+  try {
+    const r = await api("recheck", { id: btn.dataset.id, key });
+    alert(
+      r.paid
+        ? "پرداخت تأیید شد. حساب و سفارش‌ها را بررسی کنید."
+        : "هنوز تأیید نشده است. در صورت کسر مبلغ دوباره پرداخت نکنید.",
+    );
+    if (key) await admin();
+    else await wallet();
+  } finally {
+    btn.disabled = false;
+  }
+}
+function report() {
+  const fmt = new Intl.DateTimeFormat("fa-IR", {
+    timeZone: "Asia/Tehran",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+  const period = el("period").value;
+  const list = data.orders.filter(
+    (o) =>
+      o.status === "تحویل" &&
+      fmt
+        .format(new Date(o.deliveredAt || o.collectedAt || o.at))
+        .startsWith(period),
+  );
+  let rest = 0,
+    platform = 0,
+    drivers = 0;
+  for (const o of list) {
+    const d = o.courier === "platform" ? o.shipping?.fee || 0 : 0;
+    drivers += d;
+    platform += o.commission;
+    rest += o.total - d - o.commission;
+  }
+  el("report").innerHTML =
+    '<div class="metrics">' +
+    [
+      ["سهم رستوران", rest],
+      ["کمیسیون", platform],
+      ["کرایه پیک کوردفود", drivers],
+    ]
+      .map(
+        ([label, n]) =>
+          "<div>" + label + "<h3>" + money(n) + " تومان</h3></div>",
+      )
+      .join("") +
+    "</div>تعداد تحویل " +
+    money(list.length) +
+    " • مبلغ کل " +
+    money(rest + platform + drivers) +
+    " تومان";
+}
+async function finance() {
+  const [g, m] = await Promise.all([
+    api("gateway", { key }),
+    api("finance", { key }),
+  ]);
+  const today = new Date().toLocaleDateString("fa-IR", {
+    timeZone: "Asia/Tehran",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  el("panel").innerHTML =
+    '<section><h2>گزارش مالی</h2><select id="period" onchange="report()"><option value="' +
+    today +
+    '">امروز</option><option value="' +
+    today.slice(0, -3) +
+    '">ماه جاری</option><option value="">کل دوره</option></select><div id="report"></div></section><form id="gatewayForm"><h2>درگاه زیبال</h2><label><input style="width:auto" type=checkbox name=enabled ' +
+    (g.enabled ? "checked" : "") +
+    '> پرداخت آنلاین فعال باشد</label><label>دامنه عمومی سایت<input type=url dir=ltr name=origin placeholder="https://example.ir" value="' +
+    esc(g.origin) +
+    '"></label><label>مرچنت زیبال<input name=merchant type=password autocomplete=new-password placeholder="' +
+    (g.configured ? "خالی بگذارید تا کد فعلی حفظ شود" : "کد پذیرنده") +
+    '"></label><p>آدرس بازگشت <b dir="ltr" id="callback"></b></p><button class="on">ذخیره تنظیمات زیبال</button></form><section><h2>درخواست‌های برداشت</h2>' +
+    (m.withdrawals
+      .map(
+        (w) =>
+          "<article>" +
+          w.phone +
+          " • " +
+          (w.shop ? "فروشگاه" : "مشتری") +
+          " • " +
+          money(w.amount) +
+          ' تومان<br><b dir="ltr">' +
+          esc(w.iban) +
+          "</b><br>" +
+          esc(w.state) +
+          " " +
+          esc(w.receipt || "") +
+          (w.state === "در انتظار"
+            ? '<button data-id="' +
+              w.id +
+              '" onclick="payout(this,true)">ثبت رسید واریز</button><button data-id="' +
+              w.id +
+              '" onclick="payout(this,false)">رد درخواست</button>'
+            : "") +
+          "</article>",
+      )
+      .join("") || "درخواستی ثبت نشده است.") +
+    "</section><section><h2>تراکنش‌های زیبال</h2>" +
+    m.transactions
+      .map(
+        (p) =>
+          "<article>" +
+          esc(p.id) +
+          " • " +
+          p.phone +
+          " • " +
+          money(p.total) +
+          " تومان " +
+          (p.state === "paid"
+            ? "تأیید شده • " + esc(p.reference)
+            : '<button data-id="' +
+              p.id +
+              '" onclick="recheck(this)">بررسی مجدد</button>') +
+          "</article>",
+      )
+      .join("") +
+    "</section>";
+  report();
+  const f = el("gatewayForm");
+  f.elements.origin.oninput = () =>
+    (el("callback").textContent =
+      f.elements.origin.value.replace(/\/$/, "") + "/zibal/return");
+  f.elements.origin.oninput();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    await api("gatewaySave", {
+      key,
+      enabled: f.elements.enabled.checked,
+      origin: f.elements.origin.value.trim().replace(/\/$/, ""),
+      merchant: f.elements.merchant.value.trim(),
+    });
+    await finance();
+    alert("تنظیمات ذخیره شد");
+  };
+}
+async function payout(btn, accept) {
+  const receipt = accept
+    ? prompt("فقط پس از انتقال بانکی، شماره رسید را وارد کنید")
+    : "";
+  if (accept ? !receipt : !confirm("مبلغ به مانده حساب برگردد؟")) return;
+  await api("payout", { key, id: btn.dataset.id, accept, receipt });
+  finance();
+}
+async function landing() {
+  const url = new URL(location.href);
+  if (!url.searchParams.has("payment")) return home();
+  const id = url.searchParams.get("tracking");
+  let receipt;
+  if (id && token)
+    try {
+      receipt = await api("receipt", { id });
+    } catch {}
+  history.replaceState(null, "", "/");
+  app.innerHTML =
+    "<section><h2>" +
+    (receipt
+      ? receipt.refund
+        ? "مبلغ به کیف پول برگشت"
+        : receipt.charge
+          ? "کیف پول شارژ شد"
+          : "پرداخت تأیید و سفارش ثبت شد"
+      : "وضعیت پرداخت را بررسی کنید") +
+    "</h2><p>" +
+    (receipt
+      ? money(receipt.amount) + " تومان • " + esc(id)
+      : "در صورت کسر مبلغ، از حساب من و کیف پول وضعیت تراکنش را بررسی کنید و دوباره پرداخت نکنید.") +
+    '</p><button onclick="account()">حساب من</button></section>';
+}

@@ -203,6 +203,87 @@ try {
   await post("shop", { ...shop, key, discount: 20, until: Date.now() - 1 });
   assert.equal((await post("menu"))[0].items[0].price, 100);
   await post("upload", { token: other, jpeg: "AAAA" }, 400);
+  const gatewaySecret = randomUUID();
+  await post("gatewaySave", {
+    key,
+    enabled: true,
+    origin: "https://example.ir",
+    merchant: gatewaySecret,
+  });
+  await post("gateway", { token }, 403);
+  assert.ok((await post("paymentOptions", { token })).online);
+  const mocks = new Map();
+  let track = 1000;
+  global.fetch = async (url, opt) => {
+    const p = JSON.parse(opt.body);
+    assert.equal(p.merchant, gatewaySecret);
+    if (url.endsWith("/request")) {
+      assert.equal(p.callbackUrl, "https://example.ir/zibal/return");
+      const trackId = ++track;
+      mocks.set(trackId, {
+        amount: p.amount,
+        orderId: p.orderId,
+        refNumber: trackId,
+        status: 1,
+        result: 100,
+      });
+      return Response.json({ result: 100, trackId });
+    }
+    return Response.json(mocks.get(+p.trackId));
+  };
+  const callback = async (id) =>
+    (
+      await real(
+        "http://127.0.0.1:31877/zibal/return?success=1&trackId=" + id,
+        { redirect: "manual" },
+      )
+    ).headers.get("location");
+  const z = await post("buy", { ...order, pin, total: 120, payment: "zibal" });
+  assert.equal(mocks.get(track).amount, 1200);
+  await post("track", { id: z.id }, 400);
+  const m = mocks.get(track);
+  m.amount = 12;
+  assert.match(await callback(track), /pending/);
+  m.amount = 1200;
+  m.status = 0;
+  assert.match(await callback(track), /pending/);
+  m.status = 1;
+  assert.match(await callback(track), /paid/);
+  await callback(track);
+  assert.equal(
+    (await post("vendor", { token })).orders.filter((x) => x.id === z.id)
+      .length,
+    1,
+  );
+  await post("status", { key, id: z.id, status: "لغو" });
+  await post("status", { key, id: z.id, status: "لغو" }, 400);
+  await callback(track);
+  assert.equal((await post("money", { token })).balance, 120);
+  const walletOrder = await post("buy", {
+    ...order,
+    pin,
+    total: 120,
+    payment: "wallet",
+  });
+  for (const status of ["تأیید", "ارسال", "تحویل"])
+    await post("status", { key, id: walletOrder.id, status });
+  assert.equal((await post("money", { token, shop: id })).balance, 120);
+  assert.equal((await post("money", { token })).balance, 0);
+  const charge = await post("charge", { token, amount: 50000 });
+  await Promise.all([callback(track), callback(track)]);
+  assert.equal((await post("money", { token })).balance, 50000);
+  assert.ok((await post("receipt", { id: charge.id, token })).charge);
+  await post("receipt", { id: charge.id, token: other }, 400);
+  const w = { token, amount: 45000, iban: "IR062960000000100324200001" };
+  await post("withdraw", w);
+  assert.equal((await post("money", { token })).balance, 5000);
+  await post("withdraw", w, 400);
+  const withdrawal = (await post("finance", { key })).withdrawals[0];
+  await post("payout", { key, id: withdrawal.id, accept: false });
+  assert.equal((await post("money", { token })).balance, 50000);
+  assert.ok(
+    !JSON.stringify(await post("history", { key })).includes(gatewaySecret),
+  );
   await post("logout", { token });
   await post("me", { token }, 400);
   console.log("Integration passed");

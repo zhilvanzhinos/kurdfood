@@ -25,7 +25,8 @@ function save(kind, obj, actor) {
   const old = get(kind, obj.id),
     data = JSON.stringify(obj);
   if (JSON.stringify(old) === data) return;
-  db.exec("BEGIN IMMEDIATE");
+  const outer = db.isTransaction;
+  if (!outer) db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare("INSERT OR REPLACE INTO records VALUES (?,?,?)").run(
       kind,
@@ -35,9 +36,9 @@ function save(kind, obj, actor) {
     db.prepare(
       "INSERT INTO history(actor,kind,id,previous,current) VALUES(?,?,?,?,?)",
     ).run(actor, kind, obj.id, audit(old), audit(obj));
-    db.exec("COMMIT");
+    if (!outer) db.exec("COMMIT");
   } catch (e) {
-    db.exec("ROLLBACK");
+    if (!outer) db.exec("ROLLBACK");
     throw e;
   }
 }
@@ -146,14 +147,15 @@ function audit(v) {
   return JSON.stringify({ ...safe, token: "محفوظ" });
 }
 function collect(o, b) {
+  if (prepaid(o)) return { deliveredAt: new Date().toISOString() };
   check(b.received === o.total);
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.5.0";
+const version = "0.6.0";
 save(
   "release",
-  { id: version, notes: "بازطراحی، مدیریت ظاهر، آمار، ساعت کاری و تخفیف" },
+  { id: version, notes: "زیبال، کیف پول، گزارش مالی و برداشت" },
   "system",
 );
 function check(ok) {
@@ -258,6 +260,192 @@ function hours(v) {
   return v || "";
 }
 db.exec("CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,bytes BLOB)");
+function gateway() {
+  const c = get("gateway", "zibal");
+  if (!c?.enabled) return null;
+  try {
+    return { merchant: unseal(c.encrypted), origin: c.origin };
+  } catch {
+    return null;
+  }
+}
+function prepaid(o) {
+  return ["wallet", "zibal"].includes(o.payment);
+}
+function shares(o) {
+  const driver = o.courier === "platform" ? o.shipping?.fee || 0 : 0;
+  return {
+    driver,
+    platform: o.commission,
+    restaurant: o.total - driver - o.commission,
+  };
+}
+function ledger(user, shop) {
+  const entries = [];
+  for (const o of list("order")) {
+    if (shop) {
+      if (o.shopId === shop && o.status === "تحویل" && prepaid(o))
+        entries.push({
+          amount: shares(o).restaurant,
+          at: o.deliveredAt || o.collectedAt,
+          label: "سهم سفارش آنلاین",
+          id: o.id,
+        });
+    } else if (o.phone === user) {
+      if (o.payment === "wallet")
+        entries.push({ amount: -o.total, at: o.at, label: "خرید", id: o.id });
+      if (o.refundedAt)
+        entries.push({
+          amount: o.total,
+          at: o.refundedAt,
+          label: "بازگشت به کیف پول",
+          id: o.id,
+        });
+    }
+  }
+  if (!shop)
+    for (const p of list("charge"))
+      if (p.phone === user)
+        entries.push({
+          amount: p.amount,
+          at: p.at,
+          label: "شارژ زیبال",
+          id: p.id,
+        });
+  for (const w of list("withdrawal"))
+    if (shop ? w.shop === shop : !w.shop && w.phone === user)
+      entries.push({
+        id: w.id,
+        at: w.at,
+        amount: w.state === "رد شده" ? 0 : -w.amount,
+        label: "برداشت • " + w.state,
+        receipt: w.receipt,
+      });
+  entries.sort((a, b) => b.at.localeCompare(a.at));
+  return { entries, balance: entries.reduce((a, x) => a + x.amount, 0) };
+}
+async function zibal(endpoint, body) {
+  const res = await fetch("https://gateway.zibal.ir/v1/" + endpoint, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(12000),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw Error("gateway");
+  return res.json();
+}
+async function startPayment(phone, total, order) {
+  const cfg = gateway();
+  if (!cfg) return { error: "درگاه زیبال فعال نیست" };
+  const id = order?.id || randomUUID();
+  let r;
+  try {
+    r = await zibal("request", {
+      merchant: cfg.merchant,
+      amount: total * 10,
+      orderId: id,
+      callbackUrl: cfg.origin + "/zibal/return",
+      description: order ? "خرید کوردفود" : "شارژ کیف پول کوردفود",
+    });
+  } catch {
+    return { error: "ارتباط با زیبال برقرار نشد" };
+  }
+  if (
+    r.result !== 100 ||
+    !/^\d{1,20}$/.test(String(r.trackId)) ||
+    get("transaction", String(r.trackId))
+  )
+    return { error: "درخواست پرداخت پذیرفته نشد" };
+  const track = String(r.trackId);
+  save(
+    "transaction",
+    {
+      id: track,
+      ref: id,
+      phone,
+      total,
+      order,
+      at: new Date().toISOString(),
+      state: "pending",
+      encrypted: seal(cfg.merchant),
+    },
+    "zibal",
+  );
+  return { id, redirect: "https://gateway.zibal.ir/start/" + track };
+}
+const verifying = new Set();
+async function verifyPayment(track) {
+  const p = get("transaction", track);
+  if (!p || verifying.has(track)) return false;
+  if (p.state === "paid") return true;
+  verifying.add(track);
+  try {
+    const input = { merchant: unseal(p.encrypted), trackId: track };
+    let r = await zibal("verify", input);
+    if (r.result === 201) r = await zibal("inquiry", input);
+    if (
+      r.result !== 100 ||
+      Number(r.amount) !== p.total * 10 ||
+      String(r.orderId) !== p.ref ||
+      Number(r.status) !== 1 ||
+      !r.refNumber
+    )
+      return false;
+    const at = new Date().toISOString();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (get("transaction", track).state !== "paid") {
+        const { encrypted, order, ...info } = p;
+        save(
+          "transaction",
+          {
+            ...info,
+            state: "paid",
+            reference: String(r.refNumber),
+            verifiedAt: at,
+          },
+          "zibal",
+        );
+        if (order) {
+          const current = get("shop", order.shopId);
+          const expired =
+            Date.now() - Date.parse(p.at) > 1800000 || !active(current);
+          save(
+            "order",
+            {
+              ...order,
+              at,
+              track,
+              onlineAt: at,
+              ...(expired ? { status: "لغو", refundedAt: at } : {}),
+            },
+            "zibal",
+          );
+        } else
+          save(
+            "charge",
+            { id: p.ref, at, phone: p.phone, amount: p.total, track },
+            "zibal",
+          );
+      }
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    verifying.delete(track);
+  }
+}
+function ibanValid(n) {
+  if (!/^IR\d{24}$/.test(n)) return false;
+  return BigInt(n.slice(4) + "1827" + n.slice(2, 4)) % 97n === 1n;
+}
+
 function api(path, b, ip) {
   check(b && typeof b === "object" && !Array.isArray(b));
   if (path === "/site") return site();
@@ -383,12 +571,18 @@ function api(path, b, ip) {
           .filter((x) => x.shop === s.id)
           .map(({ stars, text }) => ({ stars, text })),
       }));
-  if (path === "/paymentOptions") return { pos };
+  if (path === "/paymentOptions")
+    return {
+      pos,
+      online: !!gateway(),
+      balance: user ? ledger(user, null).balance : 0,
+    };
   if (path === "/track") {
     const o = get("order", str(b.id));
     check(o);
     return {
       payment: o.payment,
+      refundedAt: o.refundedAt,
       collectedAt: o.collectedAt,
       courier: o.courier,
       status: o.status,
@@ -397,7 +591,9 @@ function api(path, b, ip) {
   }
   if (path === "/buy") {
     const payment = b.payment ?? "cash";
-    check(payment === "cash" || (pos && payment === "pos"));
+    check(
+      prepaid({ payment }) || payment === "cash" || (pos && payment === "pos"),
+    );
     const s = get("shop", str(b.shop));
     check(
       user &&
@@ -427,31 +623,151 @@ function api(path, b, ip) {
       s.mode === "percent" && at >= s.freeUntil
         ? Math.round((subtotal * s.rate) / 100)
         : 0;
-    save(
-      "order",
-      {
-        id,
-        at,
-        shop: s.name,
-        shopId: s.id,
-        items,
-        subtotal,
-        courier,
-        shipping,
-        payment,
-        total: b.total,
-        commission,
-        address: str(b.address, 400),
-        phone: b.phone,
-        status: "جدید",
-      },
-      "customer:" + user,
-    );
+    const order = {
+      id,
+      at,
+      shop: s.name,
+      shopId: s.id,
+      items,
+      subtotal,
+      courier,
+      shipping,
+      payment,
+      total: b.total,
+      commission,
+      address: str(b.address, 400),
+      phone: b.phone,
+      status: "جدید",
+    };
+    if (payment === "zibal") return startPayment(user, b.total, order);
+    if (payment === "wallet") {
+      if (ledger(user, null).balance < b.total)
+        return { error: "اعتبار کیف پول کافی نیست" };
+      order.onlineAt = at;
+    }
+    save("order", order, "customer:" + user);
     return { id };
   }
   const a = Buffer.from(String(b.key || "")),
     k = Buffer.from(key);
   const admin = a.length === k.length && timingSafeEqual(a, k);
+  if (path === "/gateway" && admin) {
+    const c = get("gateway", "zibal");
+    return {
+      enabled: !!gateway(),
+      origin: c?.origin || "",
+      configured: !!c?.encrypted,
+    };
+  }
+  if (path === "/gatewaySave" && admin) {
+    const old = get("gateway", "zibal");
+    if (b.enabled) {
+      let u;
+      try {
+        u = new URL(b.origin);
+      } catch {
+        return { error: "دامنه معتبر HTTPS وارد کنید" };
+      }
+      if (
+        u.protocol !== "https:" ||
+        u.origin !== b.origin ||
+        (!b.merchant && !old?.encrypted)
+      )
+        return { error: "دامنه بدون مسیر و کد مرچنت لازم است" };
+    }
+    if (
+      b.merchant &&
+      (!/^[A-Za-z0-9._-]{3,180}$/.test(b.merchant) ||
+        b.merchant.toLowerCase() === "zibal")
+    )
+      return { error: "مرچنت واقعی زیبال وارد کنید" };
+    save(
+      "gateway",
+      {
+        id: "zibal",
+        enabled: b.enabled === true,
+        origin: b.enabled ? b.origin : old?.origin || "",
+        encrypted: b.merchant ? seal(str(b.merchant, 180)) : old?.encrypted,
+      },
+      "admin",
+    );
+    return true;
+  }
+  if (path === "/receipt") {
+    const o = get("order", str(b.id)),
+      c = get("charge", b.id);
+    if (c && c.phone === user) return { charge: true, amount: c.amount };
+    check(o && o.phone === user && o.payment === "zibal");
+    return { amount: o.total, refund: !!o.refundedAt };
+  }
+  if (path === "/money") {
+    check(user);
+    const shop = b.shop ? str(b.shop) : null;
+    if (shop) check(mine().some((x) => x.id === shop));
+    return {
+      ...ledger(user, shop),
+      enabled: !!gateway(),
+      pending: shop
+        ? []
+        : list("transaction")
+            .filter((p) => p.phone === user && p.state === "pending")
+            .map(({ id, total, at }) => ({ id, total, at })),
+    };
+  }
+  if (path === "/charge") {
+    check(user && amount(b.amount, 50000000) >= 10000);
+    return startPayment(user, b.amount);
+  }
+  if (path === "/recheck") {
+    const p = get("transaction", str(b.id));
+    check(p && (admin || user === p.phone));
+    return verifyPayment(p.id).then((paid) => ({ paid }));
+  }
+  if (path === "/withdraw") {
+    check(user && amount(b.amount) > 0);
+    const shop = b.shop ? str(b.shop) : null;
+    if (shop) check(mine().some((x) => x.id === shop));
+    if (!ibanValid(str(b.iban))) return { error: "شماره شبا معتبر نیست" };
+    check(ledger(user, shop).balance >= b.amount);
+    save(
+      "withdrawal",
+      {
+        id: randomUUID(),
+        phone: user,
+        shop,
+        amount: b.amount,
+        iban: b.iban,
+        at: new Date().toISOString(),
+        state: "در انتظار",
+      },
+      user,
+    );
+    return true;
+  }
+  if (admin && path === "/finance") {
+    return {
+      withdrawals: list("withdrawal"),
+      transactions: list("transaction").map(
+        ({ encrypted, order, ...info }) => info,
+      ),
+    };
+  }
+  if (admin && path === "/payout") {
+    const w = get("withdrawal", str(b.id));
+    check(w?.state === "در انتظار" && typeof b.accept === "boolean");
+    save(
+      "withdrawal",
+      {
+        ...w,
+        state: b.accept ? "پرداخت شد" : "رد شده",
+        receipt: b.accept ? str(b.receipt) : "",
+        processed: new Date().toISOString(),
+      },
+      "admin",
+    );
+    return true;
+  }
+
   if (admin && path === "/siteSave") {
     const lines = (a) => {
       check(Array.isArray(a) && a.length <= 50);
@@ -742,6 +1058,9 @@ function api(path, b, ip) {
       {
         ...o,
         ...(b.status === "تحویل" ? collect(o, b) : {}),
+        ...(b.status === "لغو" && prepaid(o)
+          ? { refundedAt: new Date().toISOString() }
+          : {}),
         status: b.status,
       },
       admin ? "admin" : user,
@@ -803,7 +1122,24 @@ export const server = http
       );
       return res.end(readFileSync(req.url.slice(1)));
     }
-    if (req.method === "GET" && req.url === "/") {
+    if (req.method === "GET" && req.url.startsWith("/zibal/return?")) {
+      const track = new URLSearchParams(req.url.split("?")[1]).get("trackId");
+      const ok = /^\d{1,20}$/.test(track) && (await verifyPayment(track));
+      const p = ok ? get("transaction", track) : null;
+      const result = !ok
+        ? "pending"
+        : get("order", p.ref)?.refundedAt
+          ? "credit"
+          : "paid";
+      res.writeHead(303, {
+        Location: "/?payment=" + result + (ok ? "&tracking=" + p.ref : ""),
+      });
+      return res.end();
+    }
+    if (
+      req.method === "GET" &&
+      (req.url === "/" || req.url.startsWith("/?payment="))
+    ) {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       return res.end(page());
     }

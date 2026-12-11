@@ -189,7 +189,7 @@
     ><button onclick="home().then(() => el('code').focus())">پیگیری</button
     ><button onclick="admin()">مدیریت</button>
   </nav>
-  <small>قیمت‌ها به تومان • پرداخت هنگام تحویل</small>
+  <small>قیمت‌ها به تومان</small>
   <script>
     const el = (id) => document.getElementById(id),
       app = el("app"),
@@ -353,8 +353,9 @@
                     : "") +
                   "<br>" +
                   method(o) +
-                  " • دریافت " +
-                  money(o.total) +
+                  (prepaid(o)
+                    ? " • پرداخت شده، وجه دریافت نکنید"
+                    : " • دریافت " + money(o.total)) +
                   " • کرایه " +
                   money(o.shipping.fee) +
                   "<hr>" +
@@ -380,9 +381,14 @@
       drivers();
     }
     function method(o) {
+      if (prepaid(o)) return o.payment === "zibal" ? "آنلاین زیبال" : "کیف پول";
       return o.payment === "pos" ? "کارت‌خوان در محل" : "نقدی در محل";
     }
     function paymentText(o) {
+      if (prepaid(o))
+        return (
+          method(o) + (o.refundedAt ? " • برگشت به اعتبار" : " • پرداخت شده")
+        );
       return (
         method(o) +
         (o.collectedAt
@@ -395,6 +401,8 @@
       );
     }
     function confirmMoney(o) {
+      if (prepaid(o))
+        return confirm("پرداخت شده است. وجه دریافت نکنید. تحویل ثبت شود؟");
       return confirm(
         "مبلغ " +
           money(o.total) +
@@ -609,7 +617,13 @@
           .join("") +
         "</datalist><p>ارسال با " +
         courierName(s.courier) +
-        '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><b id="fare"></b><label>پرداخت هنگام تحویل<select id="payment"><option value="cash">نقدی در محل</option>' +
+        '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><b id="fare"></b><label>روش پرداخت<select id="payment"><option value="cash">نقدی در محل</option>' +
+        (options.online
+          ? '<option value="zibal">پرداخت آنلاین زیبال</option>'
+          : "") +
+        '<option value="wallet">کیف پول • ' +
+        money(options.balance) +
+        " تومان</option>" +
         (options.pos ? '<option value="pos">کارت‌خوان در محل</option>' : "") +
         '</select></label><button class="on" disabled id="pay">سبد خالی</button></form>';
       app.insertAdjacentHTML(
@@ -844,6 +858,10 @@
           phone: el("phone").value,
           address: el("address").value,
         });
+        if (o.redirect) {
+          location.assign(o.redirect);
+          return;
+        }
         app.innerHTML =
           '<section>سفارش ثبت شد. کد پیگیری را نگه دارید.<p style="overflow-wrap:anywhere">' +
           o.id +
@@ -907,6 +925,14 @@
           );
       }
       dashboard(v);
+      app
+        .querySelector("section")
+        .insertAdjacentHTML(
+          "afterbegin",
+          v
+            ? '<button onclick="wallet(data.shops[0].id)">مطالبات و برداشت</button>'
+            : '<button onclick="finance()">امور مالی و زیبال</button>',
+        );
       const sold = data.orders.filter((o) => o.status === "تحویل");
       const fares = (type) =>
         money(
@@ -1213,7 +1239,7 @@
       app.innerHTML =
         "<section>" +
         me.phone +
-        ' <button onclick="logout()">خروج</button><button onclick="drivers()">پنل پیک</button><button id="vendor">' +
+        ' <button onclick="logout()">خروج</button><button onclick="wallet()">کیف پول</button><button onclick="drivers()">پنل پیک</button><button id="vendor">' +
         (me.shops.length ? "پنل رستوران" : "ثبت رستوران") +
         '</button><h3>نشانی‌ها</h3><textarea style="width:100%" rows=3 id="addr" placeholder="هر خط یک نشانی">' +
         esc(profile.addresses.join("\n")) +
@@ -1287,6 +1313,6 @@
   </script>
   <script src="/design/ui.js"></script>
   <script>
-    home();
+    landing();
   </script>
 </html>
