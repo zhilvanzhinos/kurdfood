@@ -173,7 +173,7 @@
     ><button onclick="account()">حساب من و فروشگاه</button>
   </header>
   <main id="app"></main>
-  <small>قیمت‌ها به تومان • پرداخت نقدی هنگام تحویل</small>
+  <small>قیمت‌ها به تومان • پرداخت هنگام تحویل</small>
   <script>
     const el = (id) => document.getElementById(id),
       app = el("app"),
@@ -335,7 +335,9 @@
                       p.lng +
                       ',17z">نشان</a>'
                     : "") +
-                  "<br>دریافت نقدی " +
+                  "<br>" +
+                  method(o) +
+                  " • دریافت " +
                   money(o.total) +
                   " • کرایه " +
                   money(o.shipping.fee) +
@@ -352,14 +354,89 @@
     }
     async function ride(i, n) {
       const code = n === 2 ? prompt("کد تحویل مشتری") : undefined;
-      if (n === 2 && !code) return;
+      if (n === 2 && (!code || !confirmMoney(driverOrders[i]))) return;
       await api(["start", "sendDelivery", "complete"][n], {
         id: driverOrders[i].id,
+        received: n === 2 ? driverOrders[i].total : undefined,
         code,
       });
       if (n === 1) return alert("کد برای مشتری ارسال شد");
       drivers();
     }
+    function method(o) {
+      return o.payment === "pos" ? "کارت‌خوان در محل" : "نقدی در محل";
+    }
+    function paymentText(o) {
+      return (
+        method(o) +
+        (o.collectedAt
+          ? " • دریافت شد"
+          : o.status === "لغو"
+            ? " • لغو شد"
+            : o.status === "تحویل"
+              ? " • دریافت ثبت نشده"
+              : " • در انتظار دریافت")
+      );
+    }
+    function confirmMoney(o) {
+      return confirm(
+        "مبلغ " +
+          money(o.total) +
+          " تومان بابت پرداخت " +
+          method(o) +
+          " کامل دریافت شد؟ با تأیید، تحویل ثبت می‌شود.",
+      );
+    }
+    async function services() {
+      const c = await api("settings", { key });
+      if (vendor || !key) return;
+      const field = (k, title, hint = "") =>
+        "<label>" +
+        title +
+        '<input dir="ltr" autocomplete="off" name="' +
+        k +
+        '" value="' +
+        esc(c[k]) +
+        '" placeholder="' +
+        hint +
+        '"></label>';
+      el("panel").innerHTML =
+        '<form id="servicesForm"><section><h2>فراز اس‌ام‌اس</h2><p>' +
+        (c.locked
+          ? "کلید مدیریت تغییر کرده، توکن را دوباره وارد کنید."
+          : c.hasToken
+            ? "توکن ذخیره شده است. برای حفظ آن این کادر را خالی بگذارید."
+            : "توکن وارد نشده است.") +
+        '</p><label>توکن جدید<input type="password" dir="ltr" name="newToken" autocomplete="new-password"></label>' +
+        field("FARAZ_FROM", "خط ارسال", "+983000505") +
+        field("FARAZ_PATTERN", "شناسه پترن ورود") +
+        field("FARAZ_DELIVERY_PATTERN", "شناسه پترن تحویل") +
+        field("FARAZ_PARAM", "نام متغیر کد در هر دو پترن", "code") +
+        "<small>دو پترن تأییدشده و متفاوت از پنل فراز وارد کنید.</small></section><section><h2>نقشه نشان</h2>" +
+        field("NESHAN_WEB_KEY", "کلید عمومی وب", "web.…") +
+        '<small>این کلید برای کاربران سایت قابل مشاهده است. آن را به دامنه سایت محدود کنید.</small></section><section><h2>پرداخت هنگام تحویل</h2>پرداخت نقدی فعال است.<label><input style="width:auto" type="checkbox" name="pos" ' +
+        (c.pos ? "checked" : "") +
+        '> کارت‌خوان در محل برای همه فروشگاه‌ها و پیک‌ها</label><small>فقط در صورت دسترسی همه پیک‌ها به کارت‌خوان فعال کنید.</small></section><button class="on">ذخیره تنظیمات</button> <output id="saved"></output></form>';
+      el("servicesForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const form = e.target,
+          values = Object.fromEntries(new FormData(form));
+        const result = await api("saveSettings", {
+          ...values,
+          key,
+          pos: !!values.pos,
+        });
+        form.elements.newToken.value = "";
+        if (result.NESHAN_WEB_KEY !== c.NESHAN_WEB_KEY) {
+          alert("تنظیمات ذخیره شد. برای اعمال نقشه صفحه تازه می‌شود.");
+          location.reload();
+          return;
+        }
+        await services();
+        el("saved").textContent = "تنظیمات ذخیره شد";
+      };
+    }
+
     function manageDrivers() {
       app
         .querySelector("section")
@@ -513,10 +590,17 @@
     async function track() {
       const o = await api("track", { id: el("code").value });
       el("state").textContent =
-        o.status + " • " + courierName(o.courier) + " • " + money(o.total);
+        o.status +
+        " • " +
+        paymentText(o) +
+        " • " +
+        courierName(o.courier) +
+        " • " +
+        money(o.total);
     }
     async function menu(i) {
       if (token) await refresh();
+      const options = await api("paymentOptions");
       s = shops[i];
       q = s.items.map(() => 0);
       app.innerHTML =
@@ -559,7 +643,9 @@
           .join("") +
         "</datalist><p>ارسال با " +
         courierName(s.courier) +
-        '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><b id="fare"></b><button class="on" disabled id="pay">سبد خالی</button></form>';
+        '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><b id="fare"></b><label>پرداخت هنگام تحویل<select id="payment"><option value="cash">نقدی در محل</option>' +
+        (options.pos ? '<option value="pos">کارت‌خوان در محل</option>' : "") +
+        '</select></label><button class="on" disabled id="pay">سبد خالی</button></form>';
       checkoutMap();
     }
     let pin = null,
@@ -762,6 +848,7 @@
           courier: s.courier,
           pin,
           qty: q,
+          payment: el("payment").value,
           total: total(),
           phone: el("phone").value,
           address: el("address").value,
@@ -819,7 +906,15 @@
           }
         }, 15000);
       }
-      if (!v) manageDrivers();
+      if (!v) {
+        manageDrivers();
+        app
+          .querySelector("section")
+          .insertAdjacentHTML(
+            "afterbegin",
+            '<button class="on" onclick="services()">تنظیمات سرویس‌ها و پرداخت</button>',
+          );
+      }
       const sold = data.orders.filter((o) => o.status === "تحویل");
       const fares = (type) =>
         money(
@@ -851,6 +946,8 @@
               courierName(o.courier) +
               " • " +
               o.status +
+              " • " +
+              paymentText(o) +
               "</b><br>" +
               new Date(o.at).toLocaleString("fa-IR") +
               "<br>" +
@@ -906,7 +1003,14 @@
           .join("") || "سفارشی ثبت نشده";
     }
     async function updateOrder(i, status) {
-      await api("status", { key, id: data.orders[i].id, status });
+      const o = data.orders[i];
+      if (status === "تحویل" && !confirmMoney(o)) return;
+      await api("status", {
+        key,
+        id: o.id,
+        status,
+        received: status === "تحویل" ? o.total : undefined,
+      });
       admin(vendor);
     }
     function updates() {
@@ -1134,6 +1238,8 @@
               courierName(o.courier) +
               " • " +
               o.status +
+              " • " +
+              paymentText(o) +
               (o.driver && o.status === "ارسال"
                 ? '<button onclick="live(' + i + ')">موقعیت پیک</button>'
                 : "") +

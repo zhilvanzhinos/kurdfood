@@ -73,7 +73,7 @@ try {
   const o = await post("buy", order);
   await post("status", { ...o, status: "تأیید", token: other }, 403);
   for (const status of ["تأیید", "ارسال", "تحویل"])
-    await post("status", { ...o, status, token });
+    await post("status", { ...o, status, token, received: 110 });
   await post("review", { ...o, token, stars: 5, text: "test" });
   assert.equal((await post("menu"))[0].reviews.length, 1);
   await post("shop", { ...shop, key, mode: "fixed" });
@@ -134,8 +134,9 @@ try {
   assert.equal((await post("live", { ...delivery, token })).pos.lat, pin.lat);
   await post("sendDelivery", job);
   await post("verify", { phone, code }, 403);
-  await post("complete", { ...job, code: "000000" }, 400);
-  await post("complete", { ...job, code });
+  await post("complete", { ...job, received: 120, code: "000000" }, 400);
+  await post("complete", { ...job, code }, 400);
+  await post("complete", { ...job, code, received: 120 });
   await post("complete", { ...job, code }, 400);
   await post("live", { ...delivery, token }, 400);
   const payout = { key, ...delivery, receipt: "test" };
@@ -143,6 +144,41 @@ try {
   await post("settle", payout, 400);
   const done = (await post("driver", { token: rider })).orders[0];
   assert.ok(done.paid && done.fee === 20 && !done.address);
+  await post("settings", { token }, 403);
+  await post("saveSettings", { token }, 403);
+  const config = await post("settings", { key });
+  const secret = randomUUID();
+  const changed = {
+    ...config,
+    key,
+    newToken: secret,
+    pos: true,
+    NESHAN_WEB_KEY: "web.example",
+  };
+  const reply = await post("saveSettings", changed);
+  assert.ok(reply.hasToken && !JSON.stringify(reply).includes(secret));
+  assert.equal(process.env.FARAZ_TOKEN, secret);
+  await post("saveSettings", { ...reply, key, newToken: "" });
+  assert.equal(process.env.FARAZ_TOKEN, secret);
+  assert.ok(!JSON.stringify(await post("history", { key })).includes(secret));
+  assert.ok(
+    (await (await real("http://127.0.0.1:31877")).text()).includes(
+      "web.example",
+    ),
+  );
+  assert.ok(
+    (
+      await post("saveSettings", {
+        ...changed,
+        FARAZ_PATTERN: changed.FARAZ_DELIVERY_PATTERN,
+      })
+    ).error,
+  );
+  const card = await post("buy", { ...order, pin, total: 120, payment: "pos" });
+  assert.equal((await post("track", card)).payment, "pos");
+  await post("saveSettings", { ...reply, key, pos: false });
+  await post("buy", { ...order, pin, total: 120, payment: "pos" }, 400);
+  assert.ok((await post("track", delivery)).collectedAt);
   await post("logout", { token });
   await post("me", { token }, 400);
   console.log("Integration passed");

@@ -34,7 +34,7 @@ function save(kind, obj, actor) {
     );
     db.prepare(
       "INSERT INTO history(actor,kind,id,previous,current) VALUES(?,?,?,?,?)",
-    ).run(actor, kind, obj.id, JSON.stringify(old), data);
+    ).run(actor, kind, obj.id, audit(old), audit(obj));
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");
@@ -47,10 +47,113 @@ setInterval(() => {
   for (const [id, p] of locations)
     if (Date.now() - p.at >= 45000) locations.delete(id);
 }, 15000).unref();
-const version = "0.4.0";
+import {
+  createCipheriv,
+  createDecipheriv,
+  randomBytes,
+  scryptSync,
+} from "node:crypto";
+const secret = scryptSync(key, "kurdfood:faraz:v1", 32);
+function seal(value) {
+  const iv = randomBytes(12),
+    cipher = createCipheriv("aes-256-gcm", secret, iv);
+  return Buffer.concat([
+    iv,
+    cipher.update(value, "utf8"),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]).toString("base64");
+}
+function unseal(value) {
+  const bytes = Buffer.from(value, "base64"),
+    c = createDecipheriv("aes-256-gcm", secret, bytes.subarray(0, 12));
+  c.setAuthTag(bytes.subarray(-16));
+  return Buffer.concat([
+    c.update(bytes.subarray(12, -16)),
+    c.final(),
+  ]).toString();
+}
+const names = [
+  "FARAZ_FROM",
+  "FARAZ_PATTERN",
+  "FARAZ_DELIVERY_PATTERN",
+  "FARAZ_PARAM",
+  "NESHAN_WEB_KEY",
+];
+const defaults = Object.fromEntries(
+  names.map((k) => [k, process.env[k] || (k === "FARAZ_PARAM" ? "code" : "")]),
+);
+const originalToken = process.env.FARAZ_TOKEN || "";
+let pos = false,
+  locked = false;
+function applySettings() {
+  const config = get("settings", "services") || {};
+  for (const k of names) process.env[k] = config[k] ?? defaults[k];
+  pos = config.pos === true;
+  locked = false;
+  try {
+    process.env.FARAZ_TOKEN = config.encrypted
+      ? unseal(config.encrypted)
+      : originalToken;
+  } catch {
+    locked = true;
+    process.env.FARAZ_TOKEN = "";
+  }
+}
+applySettings();
+function settings() {
+  return {
+    ...Object.fromEntries(names.map((k) => [k, process.env[k]])),
+    hasToken: !!process.env.FARAZ_TOKEN,
+    locked,
+    pos,
+  };
+}
+function changeSettings(b) {
+  const previous = get("settings", "services");
+  const next = { id: "services", pos: b.pos === true };
+  for (const k of names) {
+    check(typeof b[k] === "string" && b[k].length <= 300);
+    next[k] = b[k].trim();
+  }
+  const {
+    FARAZ_FROM: from,
+    FARAZ_PATTERN: login,
+    FARAZ_DELIVERY_PATTERN: delivery,
+    FARAZ_PARAM: param,
+    NESHAN_WEB_KEY: map,
+  } = next;
+  if (from && !/^\+98\d{3,18}$/.test(from))
+    return { error: "شماره خط را با ‎+98 و ارقام انگلیسی وارد کنید" };
+  if (map && !/^web[.][a-zA-Z0-9._-]+$/.test(map))
+    return { error: "کلید عمومی نشان باید با web. شروع شود" };
+  if (login && login === delivery)
+    return { error: "پترن ورود و تحویل باید متفاوت باشند" };
+  if (
+    !/^[a-zA-Z0-9_-]+$/.test(param) ||
+    [login, delivery].some((v) => /\s/.test(v))
+  )
+    return { error: "شناسه‌ها و نام متغیر را بررسی کنید" };
+  if (b.newToken) next.encrypted = seal(str(b.newToken, 4096));
+  else if (previous?.encrypted) next.encrypted = previous.encrypted;
+  save("settings", next, "admin");
+  applySettings();
+  return settings();
+}
+function audit(v) {
+  if (!v?.encrypted) return JSON.stringify(v);
+  const { encrypted, ...safe } = v;
+  return JSON.stringify({ ...safe, token: "محفوظ" });
+}
+function collect(o, b) {
+  check(b.received === o.total);
+  return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
+}
+
+const version = "0.4.1";
 save(
   "release",
-  { id: version, notes: "پنل پیک، موقعیت زنده، تحویل با فراز و ثبت تسویه" },
+  { id: version, notes: "تنظیمات فراز و نشان در مدیریت، پرداخت هنگام تحویل" },
   "system",
 );
 function check(ok) {
@@ -230,12 +333,21 @@ function api(path, b, ip) {
             .map(({ stars, text }) => ({ stars, text })),
         }),
       );
+  if (path === "/paymentOptions") return { pos };
   if (path === "/track") {
     const o = get("order", str(b.id));
     check(o);
-    return { courier: o.courier, status: o.status, total: o.total };
+    return {
+      payment: o.payment,
+      collectedAt: o.collectedAt,
+      courier: o.courier,
+      status: o.status,
+      total: o.total,
+    };
   }
   if (path === "/buy") {
+    const payment = b.payment ?? "cash";
+    check(payment === "cash" || (pos && payment === "pos"));
     const s = get("shop", str(b.shop));
     check(
       user &&
@@ -276,6 +388,7 @@ function api(path, b, ip) {
         subtotal,
         courier,
         shipping,
+        payment,
         total: b.total,
         commission,
         address: str(b.address, 400),
@@ -289,6 +402,8 @@ function api(path, b, ip) {
   const a = Buffer.from(String(b.key || "")),
     k = Buffer.from(key);
   const admin = a.length === k.length && timingSafeEqual(a, k);
+  if (admin && path === "/settings") return settings();
+  if (admin && path === "/saveSettings") return changeSettings(b);
   if (path === "/driverJoin") {
     check(user && !get("driver", user));
     save("driver", { id: user, name: str(b.name, 70), approved: false }, user);
@@ -321,6 +436,7 @@ function api(path, b, ip) {
                   shipping: o.shipping,
                   phone: o.phone,
                   address: o.address,
+                  payment: o.payment,
                   total: o.total,
                 },
           )
@@ -390,10 +506,16 @@ function api(path, b, ip) {
     }
     if (path === "/sendDelivery")
       return auth("/otp", { phone: o.phone }, ip, o.id);
+    const received = collect(o, b);
     check(verifyDelivery(o.id, b.code));
     save(
       "order",
-      { ...o, status: "تحویل", deliveredAt: new Date().toISOString() },
+      {
+        ...o,
+        ...received,
+        status: "تحویل",
+        deliveredAt: new Date().toISOString(),
+      },
       user,
     );
     locations.delete(o.id);
@@ -503,16 +625,27 @@ function api(path, b, ip) {
     );
     if (o.courier === "platform") check(["تأیید", "لغو"].includes(b.status));
     if (b.status === "لغو") locations.delete(o.id);
-    save("order", { ...o, status: b.status }, admin ? "admin" : user);
+    save(
+      "order",
+      {
+        ...o,
+        ...(b.status === "تحویل" ? collect(o, b) : {}),
+        status: b.status,
+      },
+      admin ? "admin" : user,
+    );
     return true;
   }
   check(false);
 }
-const mapKey = process.env.NESHAN_WEB_KEY || "";
-const html = readFileSync("index.html", "utf8").replace(
-  "__NESHAN_WEB_KEY__",
-  /^web[.][a-zA-Z0-9._-]+$/.test(mapKey) ? mapKey : "",
-);
+const template = readFileSync("index.html", "utf8");
+function page() {
+  const mapKey = process.env.NESHAN_WEB_KEY || "";
+  return template.replace(
+    "__NESHAN_WEB_KEY__",
+    /^web[.][a-zA-Z0-9._-]+$/.test(mapKey) ? mapKey : "",
+  );
+}
 export const server = http
   .createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -533,7 +666,7 @@ export const server = http
     }
     if (req.method === "GET" && req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      return res.end(html);
+      return res.end(page());
     }
     res.setHeader("Content-Type", "application/json");
     try {
