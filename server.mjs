@@ -41,10 +41,10 @@ function save(kind, obj, actor) {
     throw e;
   }
 }
-const version = "0.3.0";
+const version = "0.3.1";
 save(
   "release",
-  { id: version, notes: "نقشه سقز، محدوده‌های محله‌ای و کرایه مقصد" },
+  { id: version, notes: "انتخاب پیک رستوران یا کوردفود و تفکیک کرایه" },
   "system",
 );
 function check(ok) {
@@ -194,11 +194,22 @@ function api(path, b, ip) {
     return list("shop")
       .filter(active)
       .map(
-        ({ id, name, items, delivery, zones, minutes, category, image }) => ({
+        ({
           id,
           name,
           items,
           delivery,
+          courier = "restaurant",
+          zones,
+          minutes,
+          category,
+          image,
+        }) => ({
+          id,
+          name,
+          items,
+          delivery,
+          courier,
           zones,
           minutes,
           category,
@@ -211,7 +222,7 @@ function api(path, b, ip) {
   if (path === "/track") {
     const o = get("order", str(b.id));
     check(o);
-    return { status: o.status, total: o.total };
+    return { courier: o.courier, status: o.status, total: o.total };
   }
   if (path === "/buy") {
     const s = get("shop", str(b.shop));
@@ -227,6 +238,8 @@ function api(path, b, ip) {
       .filter((x) => x.qty);
     const shipping = quote(s, b.pin);
     check(shipping);
+    const courier = s.courier ?? "restaurant";
+    check((b.courier ?? "restaurant") === courier);
     const subtotal = items.reduce((a, x) => a + x.price * x.qty, 0);
     check(
       items.every((x) => !x.sold) &&
@@ -250,6 +263,7 @@ function api(path, b, ip) {
         shopId: s.id,
         items,
         subtotal,
+        courier,
         shipping,
         total: b.total,
         commission,
@@ -317,6 +331,8 @@ function api(path, b, ip) {
         ).getUTCDate(),
       ),
     );
+    const courier = b.courier ?? old?.courier ?? "restaurant";
+    check(["restaurant", "platform"].includes(courier));
     const approved = admin ? b.approved === true : old.approved;
     const photo = (v) =>
       v && typeof v === "string" && v.startsWith("https://") ? str(v, 500) : "";
@@ -336,6 +352,7 @@ function api(path, b, ip) {
         name: str(b.name),
         open: b.open === true,
         delivery: amount(b.delivery),
+        courier,
         zones: zones(b.zones ?? old?.zones ?? []),
         mode: b.mode,
         rate: amount(b.rate, 100),

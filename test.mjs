@@ -101,6 +101,19 @@ try {
     (await post("vendor", { token })).orders[0].shipping.zone,
     zone.name,
   );
+  await post("shop", { ...shop, token, courier: "invalid" }, 400);
+  await post("shop", { ...shop, token, courier: "platform" });
+  assert.equal((await post("menu"))[0].courier, "platform");
+  await post("buy", { ...order, pin, total: 120, courier: "restaurant" }, 400);
+  const delivery = await post("buy", {
+    ...order,
+    pin,
+    total: 120,
+    courier: "platform",
+  });
+  await post("shop", { ...shop, token, courier: "restaurant" });
+  assert.equal((await post("track", delivery)).courier, "platform");
+  assert.equal((await post("track", o)).courier, "restaurant");
   await post("logout", { token });
   await post("me", { token }, 400);
   console.log("Integration passed");

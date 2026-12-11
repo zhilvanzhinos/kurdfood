@@ -236,6 +236,13 @@
         .join("");
       show("");
     }
+    function courierName(v) {
+      return v === "platform"
+        ? "پیک کوردفود"
+        : v === "restaurant"
+          ? "پیک رستوران"
+          : "پیک ثبت نشده";
+    }
     function show(t) {
       el("grid").innerHTML =
         shops
@@ -260,7 +267,9 @@
                 money(x.minutes || 30) +
                 " دقیقه</small><h3>" +
                 esc(x.name) +
-                "</h3>ارسال " +
+                "</h3>" +
+                courierName(x.courier) +
+                " • ارسال " +
                 (x.zones?.length
                   ? "از " + money(Math.min(...x.zones.map((z) => z.fee)))
                   : money(x.delivery)) +
@@ -273,7 +282,8 @@
     }
     async function track() {
       const o = await api("track", { id: el("code").value });
-      el("state").textContent = o.status + " • " + money(o.total);
+      el("state").textContent =
+        o.status + " • " + courierName(o.courier) + " • " + money(o.total);
     }
     async function menu(i) {
       if (token) await refresh();
@@ -317,7 +327,9 @@
         (profile?.addresses || [])
           .map((a) => '<option value="' + esc(a) + '">')
           .join("") +
-        '</datalist><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><b id="fare"></b><button class="on" disabled id="pay">سبد خالی</button></form>';
+        "</datalist><p>ارسال با " +
+        courierName(s.courier) +
+        '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><b id="fare"></b><button class="on" disabled id="pay">سبد خالی</button></form>';
       checkoutMap();
     }
     let pin = null,
@@ -488,6 +500,7 @@
       try {
         const o = await api("buy", {
           shop: s.id,
+          courier: s.courier,
           pin,
           qty: q,
           total: total(),
@@ -547,13 +560,23 @@
         }, 15000);
       }
       const sold = data.orders.filter((o) => o.status === "تحویل");
+      const fares = (type) =>
+        money(
+          sold
+            .filter((o) => o.courier === type)
+            .reduce((a, o) => a + o.shipping.fee, 0),
+        );
       app
         .querySelector("section")
         .insertAdjacentHTML(
           "beforeend",
           "<p>فروش تحویل شده " +
             money(sold.reduce((a, o) => a + o.subtotal, 0)) +
-            " • کمیسیون " +
+            "<br>کرایه پیک رستوران " +
+            fares("restaurant") +
+            " • کرایه پیک کوردفود " +
+            fares("platform") +
+            "<br>کمیسیون " +
             money(sold.reduce((a, o) => a + o.commission, 0)) +
             "</p>",
         );
@@ -563,6 +586,8 @@
             (o, i) =>
               "<article><b>" +
               esc(o.shop) +
+              " • " +
+              courierName(o.courier) +
               " • " +
               o.status +
               "</b><br>" +
@@ -700,6 +725,11 @@
         (x.open ? "checked" : "") +
         '> فعال</label><button class="on">ذخیره</button></form>';
       const f = el("shop");
+      f.insertAdjacentHTML(
+        "afterbegin",
+        '<label>مسئول ارسال <select name="courier"><option value="restaurant">پیک خود رستوران</option><option value="platform">پیک کوردفود</option></select></label><small>پیک کوردفود را فقط با هماهنگی قبلی انتخاب کنید. اعزام دستی است.</small>',
+      );
+      f.elements.courier.value = x.courier ?? "restaurant";
       editZones(f, x);
       f.elements.image.required = false;
       if (vendor)
@@ -830,6 +860,8 @@
               esc(o.shop) +
               " • " +
               money(o.total) +
+              " • " +
+              courierName(o.courier) +
               " • " +
               o.status +
               (o.status === "تحویل"
