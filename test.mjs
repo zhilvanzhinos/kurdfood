@@ -11,6 +11,7 @@ Object.assign(process.env, {
   FARAZ_TOKEN: "test",
   FARAZ_FROM: "+983000505",
   FARAZ_PATTERN: "test",
+  FARAZ_DELIVERY_PATTERN: "delivery",
   FARAZ_PARAM: "code",
 });
 let code;
@@ -114,6 +115,34 @@ try {
   await post("shop", { ...shop, token, courier: "restaurant" });
   assert.equal((await post("track", delivery)).courier, "platform");
   assert.equal((await post("track", o)).courier, "restaurant");
+
+  const driver = "09120000002",
+    rider = await login(driver);
+  const job = { ...delivery, token: rider };
+  await post("driverJoin", { token: rider, name: "پیک" });
+  await post("status", { ...delivery, token, status: "تأیید" });
+  await post("assign", { key, ...delivery, driver }, 400);
+  await post("approveDriver", { key, id: driver, approved: true });
+  await post("assign", { key, ...o, driver }, 400);
+  await post("assign", { key, ...delivery, driver });
+  assert.equal((await post("driver", { token: rider })).orders.length, 1);
+  await post("status", { ...delivery, token, status: "ارسال" }, 400);
+  await post("start", { ...delivery, token: other }, 400);
+  await post("start", job);
+  await post("position", { ...job, pin });
+  await post("live", { ...delivery, token: other }, 400);
+  assert.equal((await post("live", { ...delivery, token })).pos.lat, pin.lat);
+  await post("sendDelivery", job);
+  await post("verify", { phone, code }, 403);
+  await post("complete", { ...job, code: "000000" }, 400);
+  await post("complete", { ...job, code });
+  await post("complete", { ...job, code }, 400);
+  await post("live", { ...delivery, token }, 400);
+  const payout = { key, ...delivery, receipt: "test" };
+  await post("settle", payout);
+  await post("settle", payout, 400);
+  const done = (await post("driver", { token: rider })).orders[0];
+  assert.ok(done.paid && done.fee === 20 && !done.address);
   await post("logout", { token });
   await post("me", { token }, 400);
   console.log("Integration passed");

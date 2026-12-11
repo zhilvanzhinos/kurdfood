@@ -211,7 +211,237 @@
       return result;
     }
     window.onunhandledrejection = (e) => alert(e.reason.message);
+    let gpsTimer,
+      liveTimer,
+      sharing,
+      driverOrders = [];
+    function stopGPS() {
+      clearInterval(gpsTimer);
+      if (sharing) api("position", { id: sharing, pin: null }).catch(() => {});
+      sharing = null;
+      if (el("gpsStatus")) el("gpsStatus").textContent = "اشتراک متوقف است";
+    }
+    function stopViews() {
+      stopGPS();
+      clearInterval(liveTimer);
+    }
+    function share(i) {
+      stopGPS();
+      if (!navigator.geolocation) return alert("GPS در دسترس نیست");
+      const id = (sharing = driverOrders[i].id);
+      const send = () =>
+        navigator.geolocation.getCurrentPosition(
+          async ({ coords: c }) => {
+            if (sharing !== id) return;
+            try {
+              await api("position", {
+                id,
+                pin: { lat: c.latitude, lng: c.longitude },
+              });
+              if (sharing === id)
+                el("gpsStatus").textContent =
+                  "موقعیت فعال • " + new Date().toLocaleTimeString("fa-IR");
+            } catch {
+              stopGPS();
+            }
+          },
+          () => {
+            stopGPS();
+            alert("دسترسی به موقعیت ممکن نیست");
+          },
+          { enableHighAccuracy: true, timeout: 8500 },
+        );
+      send();
+      gpsTimer = setInterval(send, 10000);
+    }
+    async function live(i) {
+      stopViews();
+      const id = me.orders[i].id;
+      app.innerHTML =
+        '<section><button onclick="account()">بازگشت</button><h3>موقعیت پیک کوردفود</h3><div id="moving" class="geo"></div><p id="last"></p></section>';
+      const box = el("last"),
+        view = mapBox("moving", [], () => {});
+      async function tick() {
+        try {
+          const { pos } = await api("live", { id });
+          if (box !== el("last")) return;
+          view.follow?.(pos);
+          box.textContent = pos
+            ? "آخرین دریافت " + new Date(pos.at).toLocaleTimeString("fa-IR")
+            : "موقعیت تازه‌ای دریافت نشده";
+        } catch {
+          if (box === el("last")) {
+            view.follow?.(null);
+            box.textContent = "پیگیری متوقف شد. وضعیت سفارش را بررسی کنید.";
+            clearInterval(liveTimer);
+          }
+        }
+      }
+      liveTimer = setInterval(tick, 10000);
+      tick();
+    }
+    async function drivers() {
+      stopViews();
+      const { driver, orders } = await api("driver");
+      driverOrders = orders;
+      if (!driver) {
+        app.innerHTML =
+          '<section><h2>عضویت پیک کوردفود</h2><input id="riderName" maxlength="70" placeholder="نام و نام خانوادگی"><button id="join">درخواست عضویت</button></section>';
+        el("join").onclick = async () => {
+          await api("driverJoin", { name: el("riderName").value });
+          drivers();
+        };
+        return;
+      }
+      if (!driver.approved) {
+        app.innerHTML = "<section>حساب پیک در انتظار تأیید مدیر است.</section>";
+        return;
+      }
+      const sum = (paid) =>
+        money(
+          orders
+            .filter((o) => o.status === "تحویل" && !!o.paid === paid)
+            .reduce((a, o) => a + o.fee, 0),
+        );
+      app.innerHTML =
+        "<section><h2>" +
+        esc(driver.name) +
+        "</h2>مانده کرایه " +
+        sum(false) +
+        " • تسویه‌شده " +
+        sum(true) +
+        ' تومان<hr><button onclick="drivers()">تازه‌سازی و توقف موقعیت</button><button onclick="stopGPS()">قطع موقعیت</button><p id="gpsStatus">اشتراک متوقف است</p></section>' +
+        orders
+          .map((o, i) => {
+            const p = o.shipping?.pin;
+            const btn = (title, fn) =>
+              '<button onclick="' + fn + '">' + title + "</button>";
+            return (
+              "<article><b>" +
+              esc(o.shop) +
+              " • " +
+              o.status +
+              "</b><br>" +
+              (o.status === "تحویل"
+                ? money(o.fee) +
+                  (o.paid ? " • تسویه شده" : " • در انتظار تسویه")
+                : esc(o.address) +
+                  " • " +
+                  o.phone +
+                  (p
+                    ? ' <a target="_blank" rel="noreferrer" href="https://neshan.org/maps/@' +
+                      p.lat +
+                      "," +
+                      p.lng +
+                      ',17z">نشان</a>'
+                    : "") +
+                  "<br>دریافت نقدی " +
+                  money(o.total) +
+                  " • کرایه " +
+                  money(o.shipping.fee) +
+                  "<hr>" +
+                  (o.status === "تأیید"
+                    ? btn("شروع ارسال", "ride(" + i + ",0)")
+                    : btn("اشتراک موقعیت با مشتری", "share(" + i + ")") +
+                      btn("ارسال کد تحویل", "ride(" + i + ",1)") +
+                      btn("ثبت کد مشتری", "ride(" + i + ",2)"))) +
+              "</article>"
+            );
+          })
+          .join("");
+    }
+    async function ride(i, n) {
+      const code = n === 2 ? prompt("کد تحویل مشتری") : undefined;
+      if (n === 2 && !code) return;
+      await api(["start", "sendDelivery", "complete"][n], {
+        id: driverOrders[i].id,
+        code,
+      });
+      if (n === 1) return alert("کد برای مشتری ارسال شد");
+      drivers();
+    }
+    function manageDrivers() {
+      app
+        .querySelector("section")
+        .insertAdjacentHTML(
+          "beforeend",
+          "<details><summary>مدیریت پیک‌ها</summary>" +
+            data.drivers
+              .map(
+                (d, i) =>
+                  "<p>" +
+                  esc(d.name) +
+                  " • " +
+                  d.id +
+                  ' <button onclick="approve(' +
+                  i +
+                  ')">' +
+                  (d.approved ? "تعلیق" : "تأیید") +
+                  "</button></p>",
+              )
+              .join("") +
+            "</details>",
+        );
+    }
+    async function approve(i) {
+      const d = data.drivers[i];
+      await api("approveDriver", { key, id: d.id, approved: !d.approved });
+      admin();
+    }
+    function dispatchUI(o, i) {
+      if (o.courier !== "platform") return "";
+      let result = o.driver ? "پیک " + esc(o.driver) + "<br>" : "";
+      if (vendor) return result;
+      if (o.status === "تأیید" || (o.status === "ارسال" && !o.driver))
+        result +=
+          '<select id="r' +
+          i +
+          '"><option value="">انتخاب پیک</option>' +
+          data.drivers
+            .filter((d) => d.approved && d.id !== o.phone)
+            .map(
+              (d) =>
+                '<option value="' +
+                d.id +
+                '">' +
+                esc(d.name) +
+                " " +
+                d.id +
+                "</option>",
+            )
+            .join("") +
+          '</select><button onclick="assign(' +
+          i +
+          ')">تخصیص</button>';
+      if (o.status === "تحویل" && o.driver)
+        result += o.paid
+          ? "تسویه شد • " + esc(o.receipt)
+          : '<button onclick="settle(' + i + ')">ثبت تسویه کرایه</button>';
+      return result;
+    }
+    async function assign(i) {
+      const driver = el("r" + i).value;
+      if (driver) {
+        await api("assign", { key, id: data.orders[i].id, driver });
+        admin();
+      }
+    }
+    async function settle(i) {
+      const o = data.orders[i],
+        receipt = prompt(
+          "شماره رسید پرداخت " +
+            money(o.shipping.fee) +
+            " تومان به " +
+            o.driver,
+        );
+      if (receipt) {
+        await api("settle", { key, id: o.id, receipt });
+        admin();
+      }
+    }
+
     async function home() {
+      stopViews();
       clearInterval(timer);
       vendor = false;
       key = "";
@@ -398,6 +628,13 @@
       map.on("click", (e) => pick(e.latlng));
       return {
         draw,
+        follow(pos) {
+          if (mark) mark.remove();
+          if (pos) {
+            map.setView([pos.lat, pos.lng], 16);
+            pick(pos);
+          }
+        },
         locate() {
           navigator.geolocation?.getCurrentPosition(
             ({ coords: c }) => {
@@ -538,6 +775,7 @@
       }
     }
     async function admin(v = false) {
+      stopViews();
       clearInterval(timer);
       vendor = v;
       if (v) key = "";
@@ -581,6 +819,7 @@
           }
         }, 15000);
       }
+      if (!v) manageDrivers();
       const sold = data.orders.filter((o) => o.status === "تحویل");
       const fares = (type) =>
         money(
@@ -640,6 +879,8 @@
               " • کمیسیون در صورت تحویل " +
               money(o.commission) +
               "<hr>" +
+              dispatchUI(o, i) +
+              "<hr>" +
               (
                 {
                   جدید: ["تأیید", "لغو"],
@@ -647,6 +888,10 @@
                   ارسال: ["تحویل", "لغو"],
                 }[o.status] || []
               )
+                .filter(
+                  (t) =>
+                    o.courier !== "platform" || !["ارسال", "تحویل"].includes(t),
+                )
                 .map(
                   (t) =>
                     '<button onclick="updateOrder(' +
@@ -821,6 +1066,7 @@
       }
     }
     async function logout() {
+      stopViews();
       await api("logout");
       token = "";
       sessionStorage.removeItem("token");
@@ -837,6 +1083,7 @@
       alert("علاقه‌مندی‌ها ذخیره شد");
     }
     async function account() {
+      stopViews();
       clearInterval(timer);
       vendor = false;
       key = "";
@@ -863,7 +1110,7 @@
       app.innerHTML =
         "<section>" +
         me.phone +
-        ' <button onclick="logout()">خروج</button><button id="vendor">' +
+        ' <button onclick="logout()">خروج</button><button onclick="drivers()">پنل پیک</button><button id="vendor">' +
         (me.shops.length ? "پنل رستوران" : "ثبت رستوران") +
         '</button><h3>نشانی‌ها</h3><textarea style="width:100%" rows=3 id="addr" placeholder="هر خط یک نشانی">' +
         esc(profile.addresses.join("\n")) +
@@ -887,6 +1134,9 @@
               courierName(o.courier) +
               " • " +
               o.status +
+              (o.driver && o.status === "ارسال"
+                ? '<button onclick="live(' + i + ')">موقعیت پیک</button>'
+                : "") +
               (o.status === "تحویل"
                 ? '<button onclick="review(' + i + ')">ثبت نظر</button>'
                 : "") +

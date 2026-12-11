@@ -41,8 +41,18 @@ function save(kind, obj, actor) {
     throw e;
   }
 }
-const version = "0.3.2";
-save("release", { id: version, notes: "نقشه و لینک مقصد نشان" }, "system");
+import { verifyDelivery } from "./faraz.mjs";
+const locations = new Map();
+setInterval(() => {
+  for (const [id, p] of locations)
+    if (Date.now() - p.at >= 45000) locations.delete(id);
+}, 15000).unref();
+const version = "0.4.0";
+save(
+  "release",
+  { id: version, notes: "پنل پیک، موقعیت زنده، تحویل با فراز و ثبت تسویه" },
+  "system",
+);
 function check(ok) {
   if (!ok) throw Error("invalid");
 }
@@ -113,7 +123,12 @@ function api(path, b, ip) {
       phone: user,
       profile: get("profile", user),
       shops: mine(),
-      orders: list("order").filter((x) => x.phone === user),
+      orders: list("order")
+        .filter((x) => x.phone === user)
+        .map(({ receipt, paid, driver, ...order }) => ({
+          ...order,
+          driver: !!driver,
+        })),
     };
   }
   if (path === "/profile") {
@@ -274,6 +289,116 @@ function api(path, b, ip) {
   const a = Buffer.from(String(b.key || "")),
     k = Buffer.from(key);
   const admin = a.length === k.length && timingSafeEqual(a, k);
+  if (path === "/driverJoin") {
+    check(user && !get("driver", user));
+    save("driver", { id: user, name: str(b.name, 70), approved: false }, user);
+    return true;
+  }
+  if (path === "/driver") {
+    check(user);
+    const driver = get("driver", user);
+    const orders = driver?.approved
+      ? list("order")
+          .filter(
+            (o) =>
+              o.driver === user &&
+              o.courier === "platform" &&
+              o.status !== "لغو",
+          )
+          .map((o) =>
+            o.status === "تحویل"
+              ? {
+                  id: o.id,
+                  shop: o.shop,
+                  status: o.status,
+                  paid: o.paid,
+                  fee: o.shipping.fee,
+                }
+              : {
+                  id: o.id,
+                  status: o.status,
+                  shop: o.shop,
+                  shipping: o.shipping,
+                  phone: o.phone,
+                  address: o.address,
+                  total: o.total,
+                },
+          )
+      : [];
+    return { driver, orders };
+  }
+  if (admin && path === "/approveDriver") {
+    const d = get("driver", str(b.id));
+    check(d && typeof b.approved === "boolean");
+    if (!b.approved)
+      check(
+        !list("order").some(
+          (o) => o.driver === d.id && ["تأیید", "ارسال"].includes(o.status),
+        ),
+      );
+    save("driver", { ...d, approved: b.approved }, "admin");
+    return true;
+  }
+  if (admin && path === "/assign") {
+    const o = get("order", str(b.id)),
+      d = get("driver", str(b.driver));
+    check(
+      o?.courier === "platform" &&
+        (o.status === "تأیید" || (o.status === "ارسال" && !o.driver)) &&
+        d?.approved &&
+        d.id !== o.phone,
+    );
+    save("order", { ...o, driver: d.id }, "admin");
+    return true;
+  }
+  if (admin && path === "/settle") {
+    const o = get("order", str(b.id));
+    check(
+      o?.driver && o.courier === "platform" && o.status === "تحویل" && !o.paid,
+    );
+    save(
+      "order",
+      { ...o, paid: new Date().toISOString(), receipt: str(b.receipt) },
+      "admin",
+    );
+    return true;
+  }
+  if (path === "/live") {
+    const o = get("order", str(b.id));
+    check(user && o?.phone === user && o.driver && o.status === "ارسال");
+    const pos = locations.get(o.id);
+    return { pos: pos && Date.now() - pos.at < 45000 ? pos : null };
+  }
+  if (["/start", "/position", "/sendDelivery", "/complete"].includes(path)) {
+    const o = get("order", str(b.id));
+    check(
+      user &&
+        o?.driver === user &&
+        o.courier === "platform" &&
+        get("driver", user)?.approved,
+    );
+    if (path === "/start") {
+      check(o.status === "تأیید");
+      save("order", { ...o, status: "ارسال" }, user);
+      return true;
+    }
+    check(o.status === "ارسال");
+    if (path === "/position") {
+      if (b.pin === null) locations.delete(o.id);
+      else locations.set(o.id, { ...point(b.pin), at: Date.now() });
+      return true;
+    }
+    if (path === "/sendDelivery")
+      return auth("/otp", { phone: o.phone }, ip, o.id);
+    check(verifyDelivery(o.id, b.code));
+    save(
+      "order",
+      { ...o, status: "تحویل", deliveredAt: new Date().toISOString() },
+      user,
+    );
+    locations.delete(o.id);
+    return true;
+  }
   if (!admin) {
     if (!user || !["/shop", "/status"].includes(path)) return null;
     const id = path === "/shop" ? b.id : get("order", str(b.id))?.shopId;
@@ -297,6 +422,7 @@ function api(path, b, ip) {
   if (path === "/admin")
     return {
       shops: list("shop"),
+      drivers: list("driver"),
       orders: list("order"),
       version,
       releases: list("release"),
@@ -375,6 +501,8 @@ function api(path, b, ip) {
           ارسال: ["تحویل", "لغو"],
         }[o.status]?.includes(b.status),
     );
+    if (o.courier === "platform") check(["تأیید", "لغو"].includes(b.status));
+    if (b.status === "لغو") locations.delete(o.id);
     save("order", { ...o, status: b.status }, admin ? "admin" : user);
     return true;
   }
