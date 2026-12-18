@@ -620,7 +620,22 @@ class _Store extends State<Store> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text(demo ? 'سقز فود • نمایشی' : 'سقز فود'),
+          centerTitle: true,
+          backgroundColor: Colors.white,
+          title: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Image.asset(
+                  'assets/saqqez-logo.png',
+                  height: 48,
+                  fit: BoxFit.contain,
+                  semanticLabel: 'سقز فود',
+                ),
+              ),
+              if (demo) const Text(' • نمایشی'),
+            ],
+          ),
           leading: root ? null : BackButton(onPressed: back),
         ),
         body: SafeArea(
