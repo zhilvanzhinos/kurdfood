@@ -3,6 +3,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  test('Default and fallback use the official HTTPS origin', () {
+    for (final saved in [null, '', 'http://saqqezfood.ir', 'invalid']) {
+      expect(startupHost(saved), 'https://saqqezfood.ir');
+    }
+    expect(startupHost('https://food.example/'), 'https://food.example');
+  });
   test('Only HTTPS origins', () {
     expect(validHost('https://food.example'), isTrue);
     for (final x in [

@@ -1,7 +1,7 @@
 name: customer
-description: "KurdFood customer app for Android."
+description: "Saqqez Food customer app for Android."
 publish_to: 'none'
-version: 0.9.0+9
+version: 0.9.1+10
 
 environment:
   sdk: ^3.14.3

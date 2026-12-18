@@ -6,10 +6,18 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+const officialHost = 'https://saqqezfood.ir';
+const _overrideKey = 'saqqezfood.hostOverride';
+
+String startupHost(String? override) => override != null && validHost(override)
+    ? Uri.parse(override).origin
+    : officialHost;
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final host = await SharedPreferencesAsync().getString('host');
-  runApp(Food(host: host ?? ''));
+  // Ignore legacy server addresses from before the official domain launch.
+  final saved = await SharedPreferencesAsync().getString(_overrideKey);
+  runApp(Food(host: startupHost(saved)));
 }
 
 const red = Color(0xffc52c46);
@@ -77,7 +85,7 @@ class _Store extends State<Store> {
   @override
   void initState() {
     super.initState();
-    url.text = host;
+    url.text = officialHost;
     timer = Timer.periodic(const Duration(seconds: 8), (_) => poll());
     life = AppLifecycleListener(
       onPause: () => active = false,
@@ -368,14 +376,14 @@ class _Store extends State<Store> {
         const Text('در نسخه نمایشی پیامک، پرداخت و سفارش واقعی انجام نمی‌شود.'),
         field('نشانی سرور HTTPS', url),
         action(
-          'اتصال به کوردفود',
+          'اتصال به سقز فود',
           () => run(() async {
             final value = url.text.trim();
             if (!validHost(value)) throw 'دامنه معتبر با https وارد کنید';
             host = Uri.parse(value).origin;
             try {
               shops = await api('menu') as List;
-              await SharedPreferencesAsync().setString('host', host);
+              await SharedPreferencesAsync().setString(_overrideKey, host);
             } catch (_) {
               host = '';
               rethrow;
@@ -480,6 +488,8 @@ class _Store extends State<Store> {
       default:
         final cities = {city, for (final s in shops) s['city'] as String};
         return [
+          if (offline && !demo)
+            action('تلاش دوباره برای اتصال به $host', () => poll()),
           Wrap(
             spacing: 8,
             children: [
@@ -560,7 +570,8 @@ class _Store extends State<Store> {
                         await api('logout');
                       } catch (_) {}
                     }
-                    await SharedPreferencesAsync().remove('host');
+                    await SharedPreferencesAsync().remove(_overrideKey);
+                    url.text = officialHost;
                     host = token = phone = search = revision = '';
                     demo = offline = sent = false;
                     orders = [];
@@ -609,7 +620,7 @@ class _Store extends State<Store> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text(demo ? 'کوردفود • نمایشی' : 'کوردفود'),
+          title: Text(demo ? 'سقز فود • نمایشی' : 'سقز فود'),
           leading: root ? null : BackButton(onPressed: back),
         ),
         body: SafeArea(
