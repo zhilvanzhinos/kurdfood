@@ -180,12 +180,12 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.9.8";
+const version = "0.9.9";
 save(
   "release",
   {
     id: version,
-    notes: "اصلاح تکمیل نشانی از نقشه، ساعت کاری هفتگی و انتخاب نوع همکاری",
+    notes: "دریافت نشانی مستقل از محاسبه کرایه و تست سرویس نشان در مدیریت",
   },
   "system",
 );
@@ -222,10 +222,12 @@ function zones(v) {
     };
   });
 }
-async function reverseAddress(pin, user) {
+async function reverseAddress(pin, user, diagnostic = false) {
   const { lat, lng } = point(pin);
   const fallback = { message: "نشانی پیدا نشد. نقطه را تغییر دهید یا نشانی را بنویسید." };
-  if (!reverseKey) return { message: "نشانی خودکار فعال نیست. نشانی را بنویسید." };
+  if (!reverseKey) return { message: diagnostic
+    ? "کلید سرویس نشانی ذخیره نشده یا قابل خواندن نیست. کلید service. را دوباره ذخیره کنید."
+    : "نشانی خودکار فعال نیست. نشانی را بنویسید." };
   if (!allow("reverse:" + user, 15, 60000) || !allow("reverse:all", 300, 60000))
     return { message: "تعداد درخواست‌ها زیاد است. کمی بعد دوباره امتحان کنید." };
   try {
@@ -236,6 +238,13 @@ async function reverseAddress(pin, user) {
       redirect: "error",
       signal: AbortSignal.timeout(6000),
     });
+    if (diagnostic && !response.ok) {
+      const reason = [401,403].includes(response.status)
+        ? "کلید، مجوز تبدیل مختصات به نشانی و IP خروجی سرور را بررسی کنید."
+        : response.status === 429 ? "سهمیه یا محدودیت درخواست نشان را بررسی کنید."
+        : "سرویس نشان درخواست آدرس را نپذیرفت.";
+      return { message: "HTTP " + response.status + " • " + reason };
+    }
     if ([401, 403].includes(response.status))
       return { message: "دسترسی سرویس نشانی نشان تأیید نشد. نشانی را بنویسید یا به پشتیبانی اطلاع دهید." };
     if (response.status === 429)
@@ -246,11 +255,19 @@ async function reverseAddress(pin, user) {
       return { address: str(data.formatted_address, 400) };
     const text = value => typeof value === "string" ? value.trim() : "";
     const street = text(data.route_name) || text(data.route);
-    if (!street || data.status && data.status !== "OK") return fallback;
+    if (!street || (data.status && data.status !== "OK"))
+      return diagnostic ? { message: "پاسخ نشان دریافت شد، ولی نشانی یا نام خیابان در آن نبود." } : fallback;
     const parts = [data.city, data.neighbourhood || data.neighborhood, street].map(text).filter(Boolean);
     return { address: str([...new Set(parts)].join("، "), 400) };
-  } catch {
-    return fallback;
+  } catch (error) {
+    if (!diagnostic) return fallback;
+    if (error.name === "TimeoutError")
+      return { message: "نشان در ۶ ثانیه پاسخ نداد. ارتباط سرور با نشان را بررسی کنید." };
+    if (error instanceof SyntaxError)
+      return { message: "پاسخ دریافتی از نشان ساختار معتبر ندارد." };
+    const code = error.cause?.code;
+    return { message: "اتصال سرور به نشان برقرار نشد." +
+      (/^[A-Z_0-9]{2,40}$/.test(code || "") ? " (" + code + ")" : "") };
   }
 }
 function quote(shop, destination) {
@@ -1416,7 +1433,7 @@ function api(path, b, ip) {
   if (path === "/reverseAddress") {
     check(user);
     const shop = get("shop", str(b.shop));
-    check(active(shop) && b.pin && quote(shop, b.pin));
+    check(active(shop) && b.pin);
     return reverseAddress(b.pin, user);
   }
   if (path === "/quote") {
@@ -1774,6 +1791,8 @@ function api(path, b, ip) {
     save("upload", { id, size: bytes.length }, admin ? "admin" : user);
     return "/media/" + id;
   }
+  if (admin && path === "/checkNeshan")
+    return reverseAddress({ lat: 36.249, lng: 46.273 }, "admin-check", true);
   if (admin && path === "/settings") return settings();
   if (admin && path === "/saveSettings") return changeSettings(b);
   if (path === "/driverJoin") {
@@ -2225,9 +2244,8 @@ async function demoRequest(path, body, access) {
   const expected = demoAccess();
   if (!access || !expected || access !== expected) return null;
   if (path === "/reverseAddress") {
-    const quote = await demoRequest("/quote", body, access);
-    check(quote?.pin && !quote.outside);
-    return reverseAddress(quote.pin, "demo");
+    // Address lookup does not depend on the delivery quote or worker latency.
+    return reverseAddress(body.pin, "demo");
   }
   if (!demoPaths.has(path)) return { error: "این امکان در دموی سفارش فعال نیست." };
   if (["/buy", "/estimate"].includes(path) && (body.payment ?? "cash") !== "cash")

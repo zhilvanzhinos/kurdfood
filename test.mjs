@@ -234,6 +234,8 @@ try {
   assert.ok(done.paid && done.fee === 20 && !done.address);
   await post("settings", { token }, 403);
   await post("saveSettings", { token }, 403);
+  await post("checkNeshan", {token}, 403);
+  assert.match((await post("checkNeshan", {key})).message, /کلید/);
   const config = await post("settings", { key });
   const secret = randomUUID();
   const changed = {
@@ -264,7 +266,7 @@ try {
   );
   const lookup = { token, shop: id, pin };
   await post("reverseAddress", { ...lookup, token: "" }, 400);
-  await post("reverseAddress", { ...lookup, pin: outside }, 400);
+  await post("reverseAddress", { ...lookup, pin: {lat: 123, lng: 25} }, 400);
   assert.ok((await post("reverseAddress", lookup)).message);
   const service = "service." + randomUUID();
   const configured = await post("saveSettings", { ...reply, key, newReverseKey: service });
@@ -308,14 +310,18 @@ try {
       assert.equal(opts.headers["Api-Key"], service);
       return Response.json({ formatted_address: "سقز، خیابان نمونه" });
     };
+    assert.equal((await post("checkNeshan", {key})).address, "سقز، خیابان نمونه");
     assert.deepEqual(await post("reverseAddress", lookup), { address: "سقز، خیابان نمونه" });
     assert.equal((await demo("reverseAddress", demoOrder)).address, "سقز، خیابان نمونه");
     global.fetch = async () => Response.json({status:"OK",city:"سقز",neighbourhood:"محله",route_name:"خیابان نمونه"});
     assert.equal((await demo("reverseAddress", demoOrder)).address, "سقز، محله، خیابان نمونه");
+    assert.equal((await post("reverseAddress", { ...lookup, pin: outside })).address, "سقز، محله، خیابان نمونه");
+    await post("buy", { ...order, pin: outside, address: "سقز، محله، خیابان نمونه" }, 400);
     global.fetch = async () => Response.json({city:"سقز"});
     assert.ok(!(await post("reverseAddress", lookup)).address);
     global.fetch = async () => new Response("", {status: 403});
     assert.match((await post("reverseAddress", lookup)).message, /دسترسی/);
+    assert.match((await post("checkNeshan", {key})).message, /HTTP 403/);
     global.fetch = async () => new Response("", {status: 429});
     assert.ok((await post("reverseAddress", lookup)).message);
   } finally {

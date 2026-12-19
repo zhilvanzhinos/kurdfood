@@ -237,6 +237,7 @@
         "vendor",
         "quote",
         "reverseAddress",
+        "checkNeshan",
         "admin",
         "menu",
         "track",
@@ -492,9 +493,29 @@
         (c.hasReverseKey
           ? '<small>کلید ذخیره شده است. برای حفظ آن کادر را خالی بگذارید.</small><label><input type="checkbox" style="width:auto" name="removeReverseKey"> حذف کلید سرویس نشانی</label>'
           : '<small>برای تکمیل خودکار نشانی، در نشان سرویس تبدیل مختصات به آدرس را برای IP سرور فعال کنید.</small>') +
+        '<div><button type="button" id="checkNeshan">تست نشانی نشان</button> <output id="neshanResult" role="status"></output></div>' +
+        '<small>با کلید ذخیره‌شده، نشانی یک نقطه در سقز بررسی می‌شود. هر تست یک درخواست از سهمیه نشان مصرف می‌کند.</small>' +
         '</section><section><h2>پرداخت هنگام تحویل</h2>پرداخت نقدی فعال است.<label><input style="width:auto" type="checkbox" name="pos" ' +
         (c.pos ? "checked" : "") +
         '> کارت‌خوان در محل برای همه فروشگاه‌ها و پیک‌ها</label><small>فقط در صورت دسترسی همه پیک‌ها به کارت‌خوان فعال کنید.</small></section><button class="on">ذخیره تنظیمات</button> <output id="saved"></output></form>';
+      el("checkNeshan").onclick = async function () {
+        const output = el("neshanResult");
+        const form = el("servicesForm");
+        if (form.elements.newReverseKey.value || form.elements.removeReverseKey?.checked) {
+          output.textContent = "اول تغییرات کلید را ذخیره کنید.";
+          return;
+        }
+        this.disabled = true;
+        output.textContent = "در حال آزمایش…";
+        try {
+          const result = await api("checkNeshan", { key });
+          output.textContent = result.address ? "نشانی دریافت شد • " + result.address : result.message;
+        } catch {
+          output.textContent = "درخواست تست تکمیل نشد. اتصال به سایت را بررسی کنید.";
+        } finally {
+          this.disabled = false;
+        }
+      };
       el("servicesForm").onsubmit = async (e) => {
         e.preventDefault();
         const form = e.target,
@@ -666,9 +687,9 @@
         ]
           .map((a) => '<option value="' + esc(a) + '">')
           .join("") +
-        '</datalist><small id="addressStatus" role="status">برای تکمیل نشانی، مقصد را روی نقشه انتخاب کنید.</small><button type="button" id="retryAddress" hidden>دریافت دوباره نشانی</button><p>ارسال با ' +
+        '</datalist><small id="addressStatus" role="status">برای تکمیل نشانی، مقصد را روی نقشه انتخاب کنید.</small><p>ارسال با ' +
         courierName(s.courier) +
-        '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><b id="fare"></b><label>روش پرداخت<select id="payment"><option value="cash">نقدی در محل</option>' +
+        '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><button type="button" id="retryAddress" hidden>دریافت دوباره نشانی</button><div id="mapResult" aria-live="polite"></div><b id="fare"></b><label>روش پرداخت<select id="payment"><option value="cash">نقدی در محل</option>' +
         (options.online
           ? '<option value="zibal">پرداخت آنلاین زیبال</option>'
           : "") +
@@ -814,20 +835,27 @@
       requestId++;
       const box = el("destination");
       const address = el("address"), status = el("addressStatus"), retry = el("retryAddress");
-      let autoAddress = "", edited = false, lookup;
+      let autoAddress = "", edited = false, lookup, lookupId = 0;
       function addressState(message, loading = false, canRetry = false) {
         address.setAttribute("aria-busy", String(loading));
         status.textContent = message;
         retry.hidden = !canRetry;
+        el("mapResult").textContent = message || (address.value.trim() ? "نشانی واردشده حفظ شد." : "");
       }
       address.oninput = () => {
-        edited = true;
+        edited = !!address.value.trim();
         address.removeAttribute("aria-invalid");
-        addressState("", false, !!pin && fee !== null && !address.value.trim());
+        if (edited) {
+          ++lookupId;
+          clearTimeout(lookup);
+          addressState("");
+        } else if (address.getAttribute("aria-busy") !== "true") {
+          addressState("مقصد را انتخاب کنید یا نشانی را بنویسید.", false, !!pin);
+        }
         updateBill(true);
       };
       async function fillAddress(id, destination) {
-        const current = () => !edited && id === requestId && box === el("destination");
+        const current = () => !edited && id === lookupId && box === el("destination");
         if (!current()) return;
         try {
           const result = await api("reverseAddress", { shop: s.id, pin: destination });
@@ -838,6 +866,7 @@
             address.value = autoAddress = result.address.trim();
             address.removeAttribute("aria-invalid");
             addressState("نشانی از نقشه دریافت شد. در صورت نیاز پلاک و واحد را اضافه کنید.");
+            el("mapResult").textContent = autoAddress;
           }
         } catch {
           if (!current()) return;
@@ -845,16 +874,17 @@
         }
         updateBill(true);
       }
-      function lookupAddress(id, destination) {
+      function lookupAddress(destination) {
+        const id = ++lookupId;
         if (!token) return addressState("برای دریافت خودکار نشانی ابتدا وارد حساب شوید.");
         addressState("در حال دریافت نشانی از نشان…", true);
         lookup = setTimeout(() => fillAddress(id, destination), 300);
       }
       retry.onclick = () => {
-        if (!pin || fee === null) return;
+        if (!pin) return;
         clearTimeout(lookup);
         edited = false;
-        lookupAddress(++requestId, pin);
+        lookupAddress(pin);
         updateBill(true);
       };
       fee = s.zones?.length ? null : s.delivery;
@@ -870,7 +900,7 @@
         if (address.value === autoAddress) address.value = "";
         autoAddress = "";
         edited = false;
-        addressState("");
+        lookupAddress(p);
         fee = null;
         updateBill();
         el("fare").textContent = "محاسبه کرایه…";
@@ -878,7 +908,6 @@
           const result = await api("quote", { shop: s.id, pin });
           if (id !== requestId || box !== el("destination")) return;
           fee = result.fee ?? null;
-          if (fee !== null && !edited) lookupAddress(id, p);
           el("fare").textContent = result.outside
             ? "مقصد خارج از محدوده ارسال است"
             : (result.zone || "ارسال") + " • " + money(fee) + " تومان";

@@ -950,3 +950,4 @@ summary { cursor: pointer; font-weight: 700; }
 #address[aria-invalid=true] { border-color: var(--accent); }
 #address[aria-invalid=true] ~ #addressStatus { color: var(--accent); }
 #retryAddress[hidden] { display: none; }
+#mapResult:not(:empty), #neshanResult:not(:empty) { display: block; padding: 10px 12px; margin: 8px 0; border-radius: 10px; background: var(--tint); overflow-wrap: anywhere; }
