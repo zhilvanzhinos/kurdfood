@@ -282,6 +282,11 @@ try {
   await post("orderDemo", { action: "enable", token }, 400);
   const control = action => post("orderDemo", { key, action });
   assert.equal((await control("status")).access, "");
+  const sitePage = await (await real(base + "/")).text();
+  const demoPage = await real(base + "/demo/");
+  assert.equal(demoPage.headers.get("cache-control"), "no-store");
+  assert.ok((await demoPage.text()) === sitePage, "Demo must serve the current storefront");
+  assert.ok(sitePage.includes('id="addressDetails"'));
   const { access } = await control("enable");
   assert.ok(access && (await control("status")).access === access);
   assert.ok(!JSON.stringify(await post("history", { key })).includes(access));
@@ -300,12 +305,17 @@ try {
   assert.ok(baran.open && baran.id !== id);
   assert.ok((await demo("settings", { key })).error);
   assert.ok((await demo("systemUpdate", { key })).error);
-  const demoOrder = { phone: "09000000000", shop: baran.id, address: "آزمایش", pin,
+  const demoOrder = { phone: "09000000000", shop: baran.id, address: "آزمایش", addressDetails, pin,
     qty: baran.items.map((_, i) => Number(!i)), total: baran.items[0].price + baran.delivery };
   assert.ok((await demo("buy", { ...demoOrder, payment: "zibal" })).error);
   const testOrder = await demo("buy", demoOrder);
   assert.equal((await demo("vendor")).orders[0].id, testOrder.id);
   assert.equal((await demo("me")).orders[0].id, testOrder.id);
+  for (const role of ["me", "vendor"]) {
+    const saved = (await demo(role)).orders[0];
+    assert.equal(saved.address, demoOrder.address);
+    assert.equal(saved.addressDetails, addressDetails);
+  }
   await post("track", testOrder, 400);
   assert.ok(!(await post("menu")).some(shop => shop.id === baran.id));
   const previousFetch = global.fetch;

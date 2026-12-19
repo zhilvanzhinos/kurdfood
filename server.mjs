@@ -180,12 +180,12 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.9.10";
+const version = "0.9.11";
 save(
   "release",
   {
     id: version,
-    notes: "ثبت پلاک، ساختمان، واحد و راهنمای پیک جدا از نشانی نقشه",
+    notes: "اعلان تغییر نسخه در دموی باز و بررسی خودکار هماهنگی دمو با سایت",
   },
   "system",
 );

@@ -220,6 +220,28 @@
       notice.className = "demo-notice";
       notice.textContent = "دموی سقز فود " + document.querySelector("meta[name=release]").content + " • سفارش و پرداخت آزمایشی است. اطلاعات واقعی وارد نکنید.";
       el("app").before(notice);
+      const loadedVersion = document.querySelector("meta[name=release]").content;
+      async function checkDemoVersion() {
+        if (document.hidden || notice.querySelector("button")) return;
+        try {
+          const response = await fetch("/version", { cache: "no-store" });
+          if (!response.ok) return;
+          const current = (await response.text()).trim();
+          if (!/^\d+\.\d+\.\d+$/.test(current) || current === loadedVersion || notice.querySelector("button")) return;
+          const refresh = document.createElement("button");
+          refresh.textContent = "بارگذاری دموی " + current;
+          refresh.onclick = () => location.reload();
+          notice.append(" نسخهٔ سایت تغییر کرده است. قبل از بارگذاری، سفارش جاری را تمام کنید. ", refresh);
+          notice.style.position = "sticky";
+          notice.style.top = "0";
+          notice.style.zIndex = "1100";
+        } catch {
+          // Retry when the server is back after an update.
+        }
+      }
+      document.addEventListener("visibilitychange", checkDemoVersion);
+      window.addEventListener("pageshow", checkDemoVersion);
+      setInterval(checkDemoVersion, 60000);
     }
     let token = isDemo ? "demo" : sessionStorage.token || "",
       me,
