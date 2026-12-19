@@ -16,11 +16,11 @@ services:
       NESHAN_WEB_KEY: ${NESHAN_WEB_KEY:-}
       DB_PATH: /data/food.db
     volumes:
-      - ./server.mjs:/app/server.mjs:ro
-      - ./faraz.mjs:/app/faraz.mjs:ro
-      - ./index.html:/app/index.html:ro
-      - ./leaflet:/app/leaflet:ro
-      - ./design:/app/design:ro
+      - ${APP_DIR:-.}/server.mjs:/app/server.mjs:ro
+      - ${APP_DIR:-.}/faraz.mjs:/app/faraz.mjs:ro
+      - ${APP_DIR:-.}/index.html:/app/index.html:ro
+      - ${APP_DIR:-.}/leaflet:/app/leaflet:ro
+      - ${APP_DIR:-.}/design:/app/design:ro
       - food_data:/data
 volumes:
   food_data:

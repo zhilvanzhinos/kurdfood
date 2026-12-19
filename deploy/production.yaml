@@ -1,0 +1,16 @@
+services:
+  food:
+    environment:
+      UPDATE_DIR: /updates
+    volumes:
+      - ./updates:/updates:ro
+      - ./updates/queue:/updates/queue
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+volumes:
+  certificates:

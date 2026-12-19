@@ -1,4 +1,4 @@
-const cacheName = "kurdfood-0.9.0";
+const cacheName = "kurdfood-0.9.2";
 const assets = [
   "/",
   "/design/theme.css",
@@ -8,6 +8,7 @@ const assets = [
   "/design/connect.js",
   "/design/live.js",
   "/design/app.webmanifest",
+  "/design/saqqez-logo.png",
   "/design/icon192.png",
   "/design/icon512.png",
   "/leaflet/leaflet.js",

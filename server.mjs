@@ -1,8 +1,8 @@
-import { auth, identify } from "./faraz.mjs";
+import { auth, identify, clearSessions } from "./faraz.mjs";
 import http from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 const key = process.env.ADMIN_KEY;
 if (!key || key.length < 24) throw Error("Set ADMIN_KEY (24+ characters)");
 const db = new DatabaseSync(process.env.DB_PATH || "food.db");
@@ -164,7 +164,7 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.9.0";
+const version = "0.9.2";
 save(
   "release",
   {
@@ -256,7 +256,7 @@ function priceList(s) {
 }
 const site = () =>
   get("site", "main") || {
-    name: "کوردفود",
+    name: "سقز فود",
     color: "#d90964",
     cities: ["سقز"],
     categories: [],
@@ -362,7 +362,7 @@ async function startPayment(phone, total, order) {
       amount: total * 10,
       orderId: id,
       callbackUrl: cfg.origin + "/zibal/return",
-      description: order ? "خرید کوردفود" : "شارژ کیف پول کوردفود",
+      description: order ? "خرید سقز فود" : "شارژ کیف پول سقز فود",
     });
   } catch {
     return { error: "ارتباط با زیبال برقرار نشد" };
@@ -930,7 +930,9 @@ function clubApi(path, b, user, admin) {
     return true;
   }
 }
+let restoreGeneration = 0;
 async function notifyCustomer(phone, kind, value) {
+  const generation = restoreGeneration;
   const f = features(),
     pattern = f[kind];
   if (
@@ -962,6 +964,7 @@ async function notifyCustomer(phone, kind, value) {
     });
     ok = r.ok && (await r.json()).meta?.status === true;
   } catch {}
+  if (generation !== restoreGeneration) return false;
   save(
     "notice",
     { id: randomUUID(), phone, kind, ok, at: Date.now() },
@@ -1431,6 +1434,25 @@ function api(path, b, ip) {
   const a = Buffer.from(String(b.key || "")),
     k = Buffer.from(key);
   const admin = a.length === k.length && timingSafeEqual(a, k);
+  if (path === "/systemUpdate" || path === "/updateStatus") {
+    check(admin);
+    const dir = process.env.UPDATE_DIR;
+    if (!dir) return { state: "disabled" };
+    const request = dir + "/queue/request";
+    if (path === "/systemUpdate") {
+      try {
+        mkdirSync(request);
+      } catch (e) {
+        if (e.code !== "EEXIST") throw e;
+      }
+    }
+    if (existsSync(request)) return { state: "running" };
+    return {
+      state: existsSync(dir + "/status")
+        ? readFileSync(dir + "/status", "utf8").trim()
+        : "idle",
+    };
+  }
   const connected = connectApi(path, b, user, admin);
   if (connected !== undefined) return connected;
   const booking = bookingApi(path, b, user, admin, mine);
@@ -1881,6 +1903,161 @@ function api(path, b, ip) {
   }
   check(false);
 }
+import { dirname, join } from "node:path";
+import { mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+
+const backupDir = process.env.BACKUP_DIR || join(dirname(process.env.DB_PATH || "food.db"), "backups");
+const backupKey = scryptSync(key, "saqqezfood:database:v1", 32);
+const maxBackup = 128 * 1024 * 1024;
+const backupName = /^(daily|manual|before)-\d{13}-[a-f0-9-]{36}\.sqb$/;
+const tables = ["records", "media", "history", "inbox", "counters"];
+let requests = 0, uploading = false;
+
+function backups() {
+  mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+  return readdirSync(backupDir, { withFileTypes: true })
+    .filter(x => x.isFile() && backupName.test(x.name))
+    .map(({ name }) => ({
+      name, time: Number(name.split("-")[1]), size: statSync(join(backupDir, name)).size,
+    }))
+    .sort((a, b) => b.time - a.time);
+}
+
+function temporaryDatabase(task) {
+  const dir = mkdtempSync(join(tmpdir(), "saqqez-"));
+  try {
+    return task(join(dir, "snapshot.db"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function snapshot(kind) {
+  const previous = backups();
+  const file = kind + "-" + Date.now() + "-" + randomUUID() + ".sqb";
+  const path = join(backupDir, file);
+  temporaryDatabase(tmp => {
+    db.prepare("VACUUM INTO ?").run(tmp);
+    check(statSync(tmp).size <= maxBackup - 28);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", backupKey, iv);
+    const data = Buffer.concat([iv, cipher.update(readFileSync(tmp)), cipher.final(), cipher.getAuthTag()]);
+    try {
+      writeFileSync(path + ".part", data, { mode: 0o600, flag: "wx", flush: true });
+      renameSync(path + ".part", path);
+    } finally {
+      rmSync(path + ".part", { force: true });
+    }
+  });
+  if (kind === "daily") {
+    for (const old of previous.filter(x => x.name.startsWith("daily-")).slice(6))
+      rmSync(join(backupDir, old.name));
+  }
+  return file;
+}
+
+function restoreBackup(data) {
+  check(data.length > 28 && data.length <= maxBackup);
+  if (requests !== 1 || verifying.size ||
+      (process.env.UPDATE_DIR && existsSync(join(process.env.UPDATE_DIR, "queue/request"))))
+    throw Error("busy");
+  const decipher = createDecipheriv("aes-256-gcm", backupKey, data.subarray(0, 12));
+  decipher.setAuthTag(data.subarray(-16));
+  let bytes;
+  try {
+    bytes = Buffer.concat([decipher.update(data.subarray(12, -16)), decipher.final()]);
+  } catch {
+    throw Error("invalid");
+  }
+  return temporaryDatabase(tmp => {
+    writeFileSync(tmp, bytes, { mode: 0o600 });
+    const source = new DatabaseSync(tmp, { readOnly: true });
+    try {
+      check(source.prepare("PRAGMA integrity_check").get().integrity_check === "ok");
+      const schema = "SELECT type,name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name";
+      check(JSON.stringify(source.prepare(schema).all()) === JSON.stringify(db.prepare(schema).all()));
+    } finally {
+      source.close();
+    }
+    const safety = snapshot("before");
+    db.prepare("ATTACH DATABASE ? AS saved").run(tmp);
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      // Temporarily lift only the history deletion guard inside this transaction.
+      const trigger = db.prepare("SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND name='permanent'").get();
+      db.exec("DROP TRIGGER main.permanent");
+      for (const table of tables) {
+        db.exec("DELETE FROM main." + table + "; INSERT INTO main." + table +
+          " SELECT * FROM saved." + table + " ORDER BY rowid");
+      }
+      db.exec(trigger.sql);
+      db.exec("COMMIT");
+    } catch (e) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw e;
+    } finally {
+      db.exec("DETACH DATABASE saved");
+    }
+    restoreGeneration++;
+    clearSessions();
+    locations.clear();
+    baskets.clear();
+    orderRevision = randomUUID();
+    applySettings();
+    return { safety };
+  });
+}
+
+function dailyBackup() {
+  try {
+    const latest = backups().find(x => x.name.startsWith("daily-"));
+    if (!latest || Date.now() - latest.time >= 86400000) snapshot("daily");
+  } catch (e) {
+    console.error("Daily backup failed", e.message);
+  }
+}
+if (process.env.DB_PATH !== ":memory:") {
+  dailyBackup();
+  setInterval(dailyBackup, 3600000).unref();
+}
+
+async function backupRequest(req, res) {
+  const supplied = Buffer.from(req.headers["x-backup-key"] || "");
+  const expected = Buffer.from(encodeURIComponent(key));
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    res.statusCode = 403;
+    return res.end("null");
+  }
+  const action = req.url;
+  if (action === "/backup/list") return res.end(JSON.stringify(backups()));
+  if (action === "/backup/create") return res.end(JSON.stringify({ name: snapshot("manual") }));
+  check(["/backup/download", "/backup/restore", "/backup/upload"].includes(action));
+  const name = req.headers["x-backup-name"];
+  if (action !== "/backup/upload") check(backups().some(x => x.name === name));
+  if (action === "/backup/download") {
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Disposition", 'attachment; filename="' + name + '"');
+    return res.end(readFileSync(join(backupDir, name)));
+  }
+  check(req.headers["x-confirm-restore"] === "restore" && !uploading);
+  if (action === "/backup/restore")
+    return res.end(JSON.stringify(restoreBackup(readFileSync(join(backupDir, name)))));
+  uploading = true;
+  try {
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of req) {
+      size += chunk.length;
+      check(size <= maxBackup);
+      chunks.push(chunk);
+    }
+    res.end(JSON.stringify(restoreBackup(Buffer.concat(chunks))));
+  } finally {
+    uploading = false;
+  }
+}
+
 const template = readFileSync("index.html", "utf8");
 function page() {
   const mapKey = process.env.NESHAN_WEB_KEY || "";
@@ -1893,120 +2070,133 @@ function page() {
 }
 export const server = http
   .createServer(async (req, res) => {
-    res.setHeader("Cache-Control", "no-store");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader(
-      "Content-Security-Policy",
-      "default-src 'self'; connect-src 'self' https://*.neshan.org https://*.neshan.ir; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
-    );
-    if (req.method === "GET") {
-      if (req.url === "/version") {
-        res.setHeader("Content-Type", "text/plain");
-        return res.end(version);
-      }
-      const files = new Map([
-        ["/sw.js", "application/javascript"],
-        ["/design/live.js", "application/javascript"],
-        ["/design/app.webmanifest", "application/manifest+json"],
-        ["/design/icon192.png", "image/png"],
-        ["/design/icon512.png", "image/png"],
-      ]);
-      if (files.has(req.url)) {
-        res.setHeader("Content-Type", files.get(req.url));
-        return res.end(
-          readFileSync(
-            req.url === "/sw.js" ? "design/sw.js" : req.url.slice(1),
-          ),
-        );
-      }
-    }
-    if (req.method === "GET" && /^\/media\/[a-f0-9-]{36}$/.test(req.url)) {
-      const img = db
-        .prepare("SELECT bytes FROM media WHERE id=?")
-        .get(req.url.slice(7));
-      if (!img) {
-        res.statusCode = 404;
-        return res.end();
-      }
-      res.setHeader("Content-Type", "image/jpeg");
-      return res.end(img.bytes);
-    }
-    if (
-      req.method === "GET" &&
-      [
-        "/design/font.woff2",
-        "/design/theme.css",
-        "/design/ui.js",
-        "/design/events.js",
-        "/design/connect.js",
-      ].includes(req.url)
-    ) {
-      res.setHeader(
-        "Content-Type",
-        req.url.endsWith(".js")
-          ? "application/javascript"
-          : req.url.endsWith(".css")
-            ? "text/css"
-            : "font/woff2",
-      );
-      return res.end(readFileSync(req.url.slice(1)));
-    }
-    if (
-      req.method === "GET" &&
-      ["/leaflet/leaflet.js", "/leaflet/leaflet.css"].includes(req.url)
-    ) {
-      res.setHeader(
-        "Content-Type",
-        req.url.endsWith(".js") ? "application/javascript" : "text/css",
-      );
-      return res.end(readFileSync(req.url.slice(1)));
-    }
-    if (req.method === "GET" && req.url.startsWith("/zibal/return?")) {
-      const track = new URLSearchParams(req.url.split("?")[1]).get("trackId");
-      const ok = /^\d{1,20}$/.test(track) && (await verifyPayment(track));
-      const p = ok ? get("transaction", track) : null;
-      const result = !ok
-        ? "pending"
-        : get("order", p.ref)?.refundedAt
-          ? "credit"
-          : "paid";
-      res.writeHead(303, {
-        Location: "/?payment=" + result + (ok ? "&tracking=" + p.ref : ""),
-      });
-      return res.end();
-    }
-    if (
-      req.method === "GET" &&
-      (req.url === "/" ||
-        req.url.startsWith("/?invite=") ||
-        req.url.startsWith("/?payment="))
-    ) {
-      res.setHeader("Content-Type", "text/html; charset=utf-8");
-      return res.end(page());
-    }
-    res.setHeader("Content-Type", "application/json");
     try {
-      check(
-        req.method === "POST" &&
-          req.headers["content-type"] === "application/json",
-      );
-      let raw = "";
-      req.setEncoding("utf8");
-      for await (const part of req) {
-        raw += part;
-        check(raw.length < (req.url === "/upload" ? 500000 : 64000));
-      }
-      const result = await api(
-        req.url,
-        JSON.parse(raw),
-        req.socket.remoteAddress,
-      );
-      if (result === null) res.statusCode = 403;
-      res.end(JSON.stringify(result));
-    } catch (e) {
-      res.statusCode =
-        e.message === "invalid" || e instanceof SyntaxError ? 400 : 500;
-      res.end("null");
+      requests++;
+      await handleRequest(req, res);
+    } finally {
+      requests--;
     }
   })
   .listen(Number(process.env.PORT || 3000));
+
+async function handleRequest(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'self'; connect-src 'self' https://*.neshan.org https://*.neshan.ir; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+  );
+  if (req.method === "GET") {
+    if (req.url === "/version") {
+      res.setHeader("Content-Type", "text/plain");
+      return res.end(version);
+    }
+    const files = new Map([
+      ["/sw.js", "application/javascript"],
+      ["/design/live.js", "application/javascript"],
+      ["/design/app.webmanifest", "application/manifest+json"],
+      ["/design/saqqez-logo.png", "image/png"],
+      ["/design/icon192.png", "image/png"],
+      ["/design/icon512.png", "image/png"],
+    ]);
+    if (files.has(req.url)) {
+      res.setHeader("Content-Type", files.get(req.url));
+      return res.end(
+        readFileSync(
+          req.url === "/sw.js" ? "design/sw.js" : req.url.slice(1),
+        ),
+      );
+    }
+  }
+  if (req.method === "GET" && /^\/media\/[a-f0-9-]{36}$/.test(req.url)) {
+    const img = db
+      .prepare("SELECT bytes FROM media WHERE id=?")
+      .get(req.url.slice(7));
+    if (!img) {
+      res.statusCode = 404;
+      return res.end();
+    }
+    res.setHeader("Content-Type", "image/jpeg");
+    return res.end(img.bytes);
+  }
+  if (
+    req.method === "GET" &&
+    [
+      "/design/font.woff2",
+      "/design/theme.css",
+      "/design/ui.js",
+      "/design/events.js",
+      "/design/connect.js",
+    ].includes(req.url)
+  ) {
+    res.setHeader(
+      "Content-Type",
+      req.url.endsWith(".js")
+        ? "application/javascript"
+        : req.url.endsWith(".css")
+          ? "text/css"
+          : "font/woff2",
+    );
+    return res.end(readFileSync(req.url.slice(1)));
+  }
+  if (
+    req.method === "GET" &&
+    ["/leaflet/leaflet.js", "/leaflet/leaflet.css"].includes(req.url)
+  ) {
+    res.setHeader(
+      "Content-Type",
+      req.url.endsWith(".js") ? "application/javascript" : "text/css",
+    );
+    return res.end(readFileSync(req.url.slice(1)));
+  }
+  if (req.method === "GET" && req.url.startsWith("/zibal/return?")) {
+    const track = new URLSearchParams(req.url.split("?")[1]).get("trackId");
+    const ok = /^\d{1,20}$/.test(track) && (await verifyPayment(track));
+    const p = ok ? get("transaction", track) : null;
+    const result = !ok
+      ? "pending"
+      : get("order", p.ref)?.refundedAt
+        ? "credit"
+        : "paid";
+    res.writeHead(303, {
+      Location: "/?payment=" + result + (ok ? "&tracking=" + p.ref : ""),
+    });
+    return res.end();
+  }
+  if (
+    req.method === "GET" &&
+    (req.url === "/" ||
+      req.url.startsWith("/?invite=") ||
+      req.url.startsWith("/?payment="))
+  ) {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    return res.end(page());
+  }
+  res.setHeader("Content-Type", "application/json");
+  try {
+    if (req.method === "POST" && req.url.startsWith("/backup/"))
+      return await backupRequest(req, res);
+    check(
+      req.method === "POST" &&
+        req.headers["content-type"] === "application/json",
+    );
+    let raw = "";
+    req.setEncoding("utf8");
+    for await (const part of req) {
+      raw += part;
+      check(raw.length < (req.url === "/upload" ? 500000 : 64000));
+    }
+    const result = await api(
+      req.url,
+      JSON.parse(raw),
+      req.socket.remoteAddress,
+    );
+    if (result === null) res.statusCode = 403;
+    res.end(JSON.stringify(result));
+  } catch (e) {
+    res.statusCode =
+      e.message === "busy" ? 409 :
+      e.message === "invalid" || e instanceof SyntaxError ? 400 : 500;
+    res.end("null");
+  }
+}

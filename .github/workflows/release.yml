@@ -1,0 +1,30 @@
+name: Release
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test release archive
+        run: |
+          bash deploy/package.sh
+          sha256sum saqqezfood.tar.gz > saqqezfood.tar.gz.sha256
+          tar -xzf saqqezfood.tar.gz
+          cd saqqezfood
+          for script in install.sh deploy/*.sh; do bash -n "$script"; done
+          node test.mjs
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            saqqezfood.tar.gz saqqezfood.tar.gz.sha256 deploy/latest.sh

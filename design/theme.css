@@ -705,3 +705,31 @@ nav,
 #installApp[hidden] {
   display: none !important;
 }
+#brand img.wordmark {
+  width: clamp(100px, 30vw, 165px);
+  height: auto;
+  object-fit: contain;
+  background: white;
+  border-radius: 6px;
+}
+dialog.backups {
+  width: min(680px, 94vw);
+  max-height: 85dvh;
+  border: none;
+  border-radius: 20px;
+  background: var(--paper);
+  color: inherit;
+  padding: 22px;
+}
+.backups::backdrop { background: #20071780; }
+#backup-close { float: left; }
+#backup-rows > div {
+  padding: 12px 0;
+  border-top: 1px solid var(--tint);
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+#backup-rows span { flex: 1 1 270px; }
+.backups #backup-file { display: none; }

@@ -1,3 +1,5 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -20,6 +22,8 @@ global.fetch = async (url, opt) => {
   code = JSON.parse(opt.body).params.code;
   return Response.json({ meta: { status: true } });
 };
+const backupFolder = mkdtempSync(tmpdir() + "/backup-test-");
+process.env.BACKUP_DIR = backupFolder;
 const { server } = await import("./server.mjs");
 if (!server.listening) await once(server, "listening");
 async function post(path, b = {}, status = 200) {
@@ -32,9 +36,33 @@ async function post(path, b = {}, status = 200) {
   return r.json();
 }
 try {
+  delete process.env.UPDATE_DIR;
+  assert.equal((await post("systemUpdate", { key })).state, "disabled");
+  const dir = mkdtempSync(tmpdir() + "/saqqez-");
+  try {
+    mkdirSync(dir + "/queue");
+    process.env.UPDATE_DIR = dir;
+    await post("systemUpdate", {}, 400);
+    await post("updateStatus", { key: "wrong" }, 400);
+    assert.equal((await post("updateStatus", { key })).state, "idle");
+    for (let i = 0; i < 2; i++)
+      assert.equal((await post("systemUpdate", { key })).state, "running");
+    writeFileSync(dir + "/status", "success");
+    rmSync(dir + "/queue/request", { recursive: true });
+    assert.equal((await post("updateStatus", { key })).state, "success");
+  } finally {
+    delete process.env.UPDATE_DIR;
+    rmSync(dir, { recursive: true });
+  }
   const base = "http://127.0.0.1:31877";
   const manifest = await (await real(base + "/design/app.webmanifest")).json();
+  assert.equal(manifest.name, "سقز فود");
+  assert.equal(manifest.short_name, "سقز فود");
+  assert.equal((await post("site")).name, "سقز فود");
   assert.equal(manifest.display, "standalone");
+  const logo = await real(base + "/design/saqqez-logo.png");
+  assert.equal(logo.status, 200);
+  assert.equal(logo.headers.get("content-type"), "image/png");
   const worker = await real(base + "/sw.js");
   assert.match(worker.headers.get("content-type"), /javascript/);
   const version = await (await real(base + "/version")).text();
@@ -524,7 +552,35 @@ try {
   assert.equal(snapshot.note, withExtras.note);
   await post("logout", { token });
   await post("me", { token }, 400);
+  async function backup(action, headers = {}, body, status = 200) {
+    const response = await real(base + "/backup/" + action, {
+      method: "POST", headers: { "x-backup-key": key, ...headers }, body,
+    });
+    assert.equal(response.status, status, action);
+    return response;
+  }
+  await backup("list", { "x-backup-key": "wrong" }, undefined, 403);
+  const media = await post("upload", { key, jpeg: "/9j/AA==" });
+  const { name } = await (await backup("create")).json();
+  const named = { "x-backup-name": name };
+  const confirmation = { "x-confirm-restore": "restore" };
+  const file = Buffer.from(await (await backup("download", named)).arrayBuffer());
+  assert.ok(!file.includes("SQLite format"));
+  const old = await post("site");
+  await post("siteSave", { ...old, key, name: "new site" });
+  await backup("restore", named, undefined, 400);
+  const corrupt = Buffer.from(file);
+  corrupt[15] ^= 1;
+  await backup("upload", confirmation, corrupt, 400);
+  assert.equal((await post("site")).name, "new site");
+  const { safety } = await (await backup("upload", confirmation, file)).json();
+  assert.equal((await post("site")).name, old.name);
+  assert.equal(Buffer.from(await (await real(base + media)).arrayBuffer()).toString("base64"), "/9j/AA==");
+  assert.ok((await (await backup("list")).json()).some(x => x.name === safety));
+  await backup("restore", { ...confirmation, "x-backup-name": safety });
+  assert.equal((await post("site")).name, "new site");
   console.log("Integration passed");
 } finally {
   server.close();
+  rmSync(backupFolder, { recursive: true });
 }

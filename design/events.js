@@ -347,7 +347,7 @@ async function campaigns() {
     field("zone", "نام محله اختیاری") +
     field("value", "مقدار تخفیف", "number", 10) +
     field("min", "حداقل مبلغ غذا", "number", 0) +
-    field("share", "درصد سهم کوردفود از هزینه تخفیف", "number", 100) +
+    field("share", "درصد سهم سقز فود از هزینه تخفیف", "number", 100) +
     field("limit", "سقف کل استفاده، هر مشتری یک بار", "number", 100) +
     field("end", "انقضا به وقت ایران", "datetime-local", "", "required") +
     box("first", "فقط اولین سفارش") +

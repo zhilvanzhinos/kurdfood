@@ -3,10 +3,11 @@
   <meta charset="utf-8" /><meta
     name="viewport"
     content="width=device-width,initial-scale=1"
-  /><title>کوردفود سقز</title>
+  /><title>سقز فود</title>
   <link rel="manifest" href="/design/app.webmanifest" />
   <meta name="theme-color" content="#c52c46" />
   <meta name="release" content="__VERSION__" />
+  <link rel="icon" type="image/png" href="/design/icon192.png" />
   <link rel="apple-touch-icon" href="/design/icon192.png" />
   <link rel="stylesheet" href="/leaflet/leaflet.css" />
   <script src="/leaflet/leaflet.js"></script>
@@ -173,8 +174,8 @@
   <link rel="stylesheet" href="/design/theme.css" />
   <aside id="network" role="status" hidden></aside>
   <header>
-    <button id="installApp" hidden>نصب کوردفود</button>
-    <strong id="brand" onclick="home()">کوردفود</strong
+    <button id="installApp" hidden>نصب سقز فود</button>
+    <strong data-logo="/design/saqqez-logo.png" id="brand" onclick="home()">سقز فود</strong
     ><select
       aria-label="شهر"
       id="city"
@@ -296,7 +297,7 @@
       stopViews();
       const id = me.orders[i].id;
       app.innerHTML =
-        '<section><button onclick="account()">بازگشت</button><h3>موقعیت پیک کوردفود</h3><div id="moving" class="geo"></div><p id="last"></p></section>';
+        '<section><button onclick="account()">بازگشت</button><h3>موقعیت پیک سقز فود</h3><div id="moving" class="geo"></div><p id="last"></p></section>';
       const box = el("last"),
         view = mapBox("moving", [], () => {});
       async function tick() {
@@ -324,7 +325,7 @@
       driverOrders = orders;
       if (!driver) {
         app.innerHTML =
-          '<section><h2>عضویت پیک کوردفود</h2><input id="riderName" maxlength="70" placeholder="نام و نام خانوادگی"><button id="join">درخواست عضویت</button></section>';
+          '<section><h2>عضویت پیک سقز فود</h2><input id="riderName" maxlength="70" placeholder="نام و نام خانوادگی"><button id="join">درخواست عضویت</button></section>';
         el("join").onclick = async () => {
           await api("driverJoin", { name: el("riderName").value });
           drivers();
@@ -579,7 +580,7 @@
     }
     function courierName(v) {
       return v === "platform"
-        ? "پیک کوردفود"
+        ? "پیک سقز فود"
         : v === "restaurant"
           ? "پیک رستوران"
           : "پیک ثبت نشده";
@@ -931,6 +932,139 @@
         if (btn === el("pay")) updateBill();
       }
     }
+    function backupPanel() {
+      const dialog = document.createElement("dialog");
+      dialog.className = "backups";
+      dialog.innerHTML = `
+        <button id="backup-close">بستن</button>
+        <h2>پشتیبان‌گیری و بازیابی</h2>
+        <p>هفت نسخهٔ روزانه روی سرور نگه داشته می‌شود. کلید مدیریت را جدا از فایل نگه دارید. بدون همین کلید بازیابی ممکن نیست.</p>
+        <button class="on" id="backup-create">ساخت بکاپ جدید</button>
+        <button id="backup-import">بازیابی از فایل</button>
+        <input hidden type="file" accept=".sqb" id="backup-file">
+        <p role="status"></p><div id="backup-rows"></div>`;
+      document.body.append(dialog);
+      const find = id => dialog.querySelector("#backup-" + id);
+      const status = dialog.querySelector('[role="status"]');
+      const picker = find("file");
+      let working = false;
+      dialog.onclose = () => dialog.remove();
+      dialog.oncancel = e => { if (working) e.preventDefault(); };
+      find("close").onclick = () => dialog.close();
+      dialog.showModal();
+
+      async function run(task) {
+        if (working) return;
+        working = true;
+        status.textContent = "در حال انجام…";
+        dialog.querySelectorAll("button").forEach(b => b.disabled = true);
+        try {
+          await task();
+        } catch (e) {
+          status.textContent = e.message || "ارتباط با سرور برقرار نشد.";
+        } finally {
+          working = false;
+          dialog.querySelectorAll("button").forEach(b => b.disabled = false);
+        }
+      }
+      async function request(action, name, file) {
+        const headers = { "X-Backup-Key": encodeURIComponent(key) };
+        if (name) headers["X-Backup-Name"] = name;
+        if (action === "restore" || action === "upload")
+          headers["X-Confirm-Restore"] = "restore";
+        const r = await fetch("/backup/" + action, {
+          method: "POST", headers, body: file, redirect: "error",
+        });
+        if (r.status === 409) throw Error("درخواستی در حال اجراست. پس از پایان عملیات و در زمان کم‌ترافیک دوباره تلاش کنید.");
+        if (!r.ok) throw Error(r.status === 403 ? "کلید مدیریت صحیح نیست." :
+          "عملیات انجام نشد. فایل، کلید، فضای ذخیره‌سازی و وضعیت سرور را بررسی کنید.");
+        return action === "download" ? r.blob() : r.json();
+      }
+      function restore(label, name, file) {
+        if (file && file.size > 128 * 1024 * 1024) {
+          status.textContent = "حداکثر حجم فایل ۱۲۸ مگابایت است.";
+          return;
+        }
+        if (prompt("بازیابی " + label + " همهٔ اطلاعات فعلی را جایگزین می‌کند و کاربران خارج می‌شوند. ابتدا یک نسخهٔ ایمنی ذخیره می‌شود. برای تأیید بنویسید بازیابی")?.trim() !== "بازیابی") return;
+        run(async () => {
+          await request(file ? "upload" : "restore", name, file);
+          alert("بازیابی انجام شد. برای بازگشت، نسخهٔ «پیش از بازیابی» را انتخاب کنید.");
+          location.reload();
+        });
+      }
+      async function refresh() {
+        const items = await request("list");
+        const rows = find("rows");
+        rows.replaceChildren();
+        for (const { name, time, size } of items) {
+          const label = { daily: "روزانه", manual: "دستی", before: "پیش از بازیابی" }[name.split("-")[0]] +
+            " • " + new Date(time).toLocaleString("fa-IR");
+          const row = document.createElement("div");
+          const title = document.createElement("span");
+          title.textContent = label + " • " + Math.ceil(size / 1024).toLocaleString("fa-IR") + " کیلوبایت";
+          const download = document.createElement("button");
+          download.textContent = "دانلود";
+          download.onclick = () => run(async () => {
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(await request("download", name));
+            link.download = name;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+            status.textContent = "فایل برای دانلود آماده شد.";
+          });
+          const button = document.createElement("button");
+          button.textContent = "بازیابی";
+          button.onclick = () => restore(label, name);
+          row.append(title, download, button);
+          rows.append(row);
+        }
+        status.textContent = items.length ? "نسخه‌های روی سرور" : "هنوز نسخه‌ای روی سرور نیست.";
+      }
+      find("create").onclick = () => run(async () => {
+        await request("create");
+        await refresh();
+        status.textContent = "نسخهٔ جدید ذخیره شد. برای نگهداری خارج از سرور آن را دانلود کنید.";
+      });
+      find("import").onclick = () => picker.click();
+      picker.onchange = () => {
+        const file = picker.files[0];
+        picker.value = "";
+        if (file) restore(file.name, null, file);
+      };
+      run(refresh);
+    }
+
+    async function systemUpdate(button) {
+      if (!confirm("آخرین نسخهٔ پایدار از GitHub نصب شود؟ هنگام نصب، سایت برای مدت کوتاهی قطع می‌شود و کاربران باید دوباره وارد شوند.")) return;
+      button.disabled = true;
+      const messages = {
+        disabled: "ابتدا نصب آسان را روی سرور اجرا کنید.",
+        current: "نسخه فعلی به‌روز است.",
+        success: "نسخه جدید نصب شد. صفحه را تازه کنید.",
+        failed: "به‌روزرسانی انجام نشد. گزارش سرویس را بررسی کنید.",
+        rollback: "نسخه جدید اجرا نشد. نسخه قبلی دوباره فعال شد.",
+        critical: "بازیابی خودکار ناموفق بود. سرور را بررسی کنید.",
+      };
+      try {
+        let result = await api("systemUpdate", { key });
+        for (let i = 0; i < 150 && result.state === "running"; i++) {
+          button.textContent = "در حال به‌روزرسانی…";
+          await new Promise(resolve => setTimeout(resolve, 3000));
+          try {
+            result = await api("updateStatus", { key });
+          } catch {
+            // The application briefly restarts during deployment.
+          }
+        }
+        alert(messages[result.state] || "نتیجه هنوز مشخص نیست. وضعیت سرویس را بررسی کنید.");
+      } catch {
+        alert("ثبت درخواست تأیید نشد. اتصال به سرور را بررسی کنید.");
+      } finally {
+        button.disabled = false;
+        button.textContent = "به‌روزرسانی سایت";
+      }
+    }
+
     async function admin(v = false) {
       stopViews();
       clearInterval(timer);
@@ -968,7 +1102,7 @@
           .querySelector("section")
           .insertAdjacentHTML(
             "afterbegin",
-            '<button class="on" onclick="services()">تنظیمات سرویس‌ها و پرداخت</button>',
+            '<button class="on" onclick="services()">تنظیمات سرویس‌ها و پرداخت</button><button onclick="backupPanel()">بکاپ و بازیابی</button><button onclick="systemUpdate(this)">به‌روزرسانی سایت</button>',
           );
       }
       dashboard(v);
@@ -1018,7 +1152,7 @@
           money(sold.reduce((a, o) => a + o.subtotal, 0)) +
           "<br>کرایه پیک رستوران " +
           fares("restaurant") +
-          " • کرایه پیک کوردفود " +
+          " • کرایه پیک سقز فود " +
           fares("platform") +
           "<br>کمیسیون " +
           money(sold.reduce((a, o) => a + o.commission, 0)) +
@@ -1202,7 +1336,7 @@
       editExtras(f, x);
       f.insertAdjacentHTML(
         "afterbegin",
-        '<label>مسئول ارسال <select name="courier"><option value="restaurant">پیک خود رستوران</option><option value="platform">پیک کوردفود</option></select></label><small>پیک کوردفود را فقط با هماهنگی قبلی انتخاب کنید. اعزام دستی است.</small>',
+        '<label>مسئول ارسال <select name="courier"><option value="restaurant">پیک خود رستوران</option><option value="platform">پیک سقز فود</option></select></label><small>پیک سقز فود را فقط با هماهنگی قبلی انتخاب کنید. اعزام دستی است.</small>',
       );
       f.elements.courier.value = x.courier ?? "restaurant";
       editZones(f, x);
@@ -1300,7 +1434,7 @@
       key = "";
       if (!token) {
         app.innerHTML =
-          '<section><h2>ورود به کوردفود</h2><input id="mobile" type=tel placeholder="09123456789"><button id="send">ارسال کد</button><div id="check"></div></section>';
+          '<section><h2>ورود به سقز فود</h2><input id="mobile" type=tel placeholder="09123456789"><button id="send">ارسال کد</button><div id="check"></div></section>';
         el("send").onclick = async () => {
           const phone = el("mobile").value.trim();
           await api("otp", { phone });

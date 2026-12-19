@@ -82,3 +82,8 @@ export function verifyDelivery(id, code) {
   pending.delete(k);
   return true;
 }
+
+export function clearSessions() {
+  pending.clear();
+  sessions.clear();
+}

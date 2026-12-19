@@ -23,7 +23,16 @@ function brand() {
   const c = siteInfo;
   document.title = c.name + " | " + city;
   document.documentElement.style.setProperty("--brand", c.color);
-  el("brand").innerHTML = (c.logo ? pic(c.logo) : logo) + esc(c.name);
+  const header = el("brand");
+  if (header.dataset.logo && !c.logo && c.name === "سقز فود") {
+    const image = new Image();
+    image.src = header.dataset.logo;
+    image.alt = c.name;
+    image.className = "wordmark";
+    header.replaceChildren(image);
+  } else {
+    header.innerHTML = (c.logo ? pic(c.logo) : logo) + esc(c.name);
+  }
   el("city").innerHTML = c.cities
     .map(
       (x) =>
@@ -836,7 +845,7 @@ function report() {
     [
       ["سهم رستوران", rest],
       ["کمیسیون پس از یارانه", platform],
-      ["کرایه پیک کوردفود", drivers],
+      ["کرایه پیک سقز فود", drivers],
     ]
       .map(
         ([label, n]) =>
@@ -868,7 +877,7 @@ async function finance() {
     '">ماه جاری</option><option value="">کل دوره</option></select><div id="report"></div></section><form id="gatewayForm"><h2>درگاه زیبال</h2><label><input style="width:auto" type=checkbox name=enabled ' +
     (g.enabled ? "checked" : "") +
     '> پرداخت آنلاین فعال باشد</label><label>دامنه عمومی سایت<input type=url dir=ltr name=origin placeholder="https://example.ir" value="' +
-    esc(g.origin) +
+    esc(g.origin || "https://saqqezfood.ir") +
     '"></label><label>مرچنت زیبال<input name=merchant type=password autocomplete=new-password placeholder="' +
     (g.configured ? "خالی بگذارید تا کد فعلی حفظ شود" : "کد پذیرنده") +
     '"></label><p>آدرس بازگشت <b dir="ltr" id="callback"></b></p><button class="on">ذخیره تنظیمات زیبال</button></form><section><h2>درخواست‌های برداشت</h2>' +
