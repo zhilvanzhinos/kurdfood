@@ -1,4 +1,4 @@
-import { auth, identify, clearSessions } from "./faraz.mjs";
+import { auth, identify, clearSessions, allow } from "./faraz.mjs";
 import http from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID, timingSafeEqual } from "node:crypto";
@@ -95,11 +95,17 @@ const defaults = Object.fromEntries(
   names.map((k) => [k, process.env[k] || (k === "FARAZ_PARAM" ? "code" : "")]),
 );
 const originalToken = process.env.FARAZ_TOKEN || "";
+let reverseKey = "";
 let pos = false,
   locked = false;
 function applySettings() {
   const config = get("settings", "services") || {};
   for (const k of names) process.env[k] = config[k] ?? defaults[k];
+  try {
+    reverseKey = config.reverseEncrypted ? unseal(config.reverseEncrypted) : "";
+  } catch {
+    reverseKey = "";
+  }
   pos = config.pos === true;
   locked = false;
   try {
@@ -116,6 +122,7 @@ function settings() {
   return {
     ...Object.fromEntries(names.map((k) => [k, process.env[k]])),
     hasToken: !!process.env.FARAZ_TOKEN,
+    hasReverseKey: !!reverseKey,
     locked,
     pos,
   };
@@ -145,6 +152,13 @@ function changeSettings(b) {
     [login, delivery].some((v) => /\s/.test(v))
   )
     return { error: "شناسه‌ها و نام متغیر را بررسی کنید" };
+  if (b.newReverseKey) {
+    const value = str(b.newReverseKey, 512);
+    if (!/^service[.][a-zA-Z0-9._-]+$/.test(value))
+      return { error: "کلید سرویس نشان باید با service. شروع شود" };
+    next.reverseEncrypted = seal(value);
+  } else if (previous?.reverseEncrypted && !b.removeReverseKey)
+    next.reverseEncrypted = previous.reverseEncrypted;
   if (b.newToken) next.encrypted = seal(str(b.newToken, 4096));
   else if (previous?.encrypted) next.encrypted = previous.encrypted;
   save("settings", next, "admin");
@@ -154,8 +168,8 @@ function changeSettings(b) {
 function audit(v) {
   if (v?.thread && v?.sender)
     return JSON.stringify({ id: v.id, thread: v.thread, at: v.at });
-  if (!v?.encrypted) return JSON.stringify(v);
-  const { encrypted, ...safe } = v;
+  if (!v?.encrypted && !v?.reverseEncrypted) return JSON.stringify(v);
+  const { encrypted, reverseEncrypted, ...safe } = v;
   return JSON.stringify({ ...safe, token: "محفوظ" });
 }
 function collect(o, b) {
@@ -164,12 +178,12 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.9.3";
+const version = "0.9.6";
 save(
   "release",
   {
     id: version,
-    notes: "نسخه نصب‌شدنی وب، پیگیری خودکار سفارش و شروع اپ اندروید مشتری",
+    notes: "تکمیل خودکار نشانی تحویل از نقشه نشان",
   },
   "system",
 );
@@ -205,6 +219,27 @@ function zones(v) {
       fee: amount(z.fee),
     };
   });
+}
+async function reverseAddress(pin, user) {
+  const { lat, lng } = point(pin);
+  const fallback = { message: "نشانی پیدا نشد. نقطه را تغییر دهید یا نشانی را بنویسید." };
+  if (!reverseKey) return { message: "نشانی خودکار فعال نیست. نشانی را بنویسید." };
+  if (!allow("reverse:" + user, 15, 60000) || !allow("reverse:all", 300, 60000))
+    return { message: "تعداد درخواست‌ها زیاد است. کمی بعد دوباره امتحان کنید." };
+  try {
+    const url = new URL("https://api.neshan.org/v5/reverse");
+    url.search = new URLSearchParams({ lat, lng });
+    const response = await fetch(url.href, {
+      headers: { "Api-Key": reverseKey },
+      redirect: "error",
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!response.ok) return fallback;
+    const { formatted_address } = await response.json();
+    return { address: str(formatted_address, 400) };
+  } catch {
+    return fallback;
+  }
 }
 function quote(shop, destination) {
   const pin = destination == null ? null : point(destination);
@@ -246,10 +281,33 @@ function active(s) {
     ? now >= s.start && now < s.end
     : now >= s.start || now < s.end;
 }
+const storeTypes = ["رستوران", "فست‌فود", "پیتزا", "کافه", "شیرینی و کیک", "بستنی و آبمیوه", "غذای خانگی", "ساندویچ", "نانوایی و صبحانه"];
+function storeType(value, category) {
+  if (value) {
+    check(storeTypes.includes(value));
+    return value;
+  }
+  const compact = text => String(text).replace(/[\s‌-]/g, "").replaceAll("ي","ی").replaceAll("ك","ک");
+  return storeTypes.find(type => compact(type) === compact(category)) || "رستوران";
+}
+function menuItems(rows) {
+  const variants = new Set();
+  return rows.map(x => {
+    const name = str(x.name), size = x.size ? str(x.size, 32) : "", combo = x.combo ? str(x.combo, 80) : "";
+    if (size || combo) {
+      const signature = JSON.stringify([name, size, combo]);
+      check(!variants.has(signature));
+      variants.add(signature);
+    }
+    return { name, size, combo, image: photo(x.image), sold: x.sold === true, price: amount(x.price) || str(null) };
+  });
+}
 function priceList(s) {
   const off = s.until > Date.now() ? s.discount : 0;
   return s.items.map((x) => ({
     ...x,
+    baseName: x.name,
+    name: [x.name, x.size, x.combo].filter(Boolean).join(" • "),
     original: x.price,
     price: Math.max(1, Math.round((x.price * (100 - off)) / 100)),
   }));
@@ -569,7 +627,7 @@ function bookingApi(path, b, user, admin, mine) {
         x.capacity !== event.capacity,
     );
     if (conflict)
-      return { error: "ظرفیت سانس‌های هم‌زمان در یک رستوران باید یکسان باشد." };
+      return { error: "ظرفیت سانس‌های هم‌زمان در یک فروشگاه باید یکسان باشد." };
     save("event", event, admin ? "admin" : user);
     return event;
   }
@@ -841,6 +899,13 @@ function validOffer(o) {
   const now = offer(o);
   return now && now.total === o.total && now.subsidy === o.subsidy;
 }
+// Birth dates are civil ISO dates in storage. Compare the Persian month and day.
+const birthdayFormat = new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
+  timeZone: "Asia/Tehran", month: "numeric", day: "numeric",
+});
+function persianBirthday(iso) {
+  return birthdayFormat.format(new Date(iso + "T12:00:00Z"));
+}
 function clubApi(path, b, user, admin) {
   const f = features();
   if (path === "/couponSave") {
@@ -894,9 +959,12 @@ function clubApi(path, b, user, admin) {
       );
       x.referrer = owner.id;
     }
+    const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tehran" });
     if (!x.birth && b.birth) {
       check(
-        /^\d{4}-\d\d-\d\d$/.test(b.birth) && Date.parse(b.birth) < Date.now(),
+        /^\d{4}-\d\d-\d\d$/.test(b.birth) && b.birth <= today &&
+          Number.isFinite(Date.parse(b.birth)) &&
+          new Date(b.birth).toISOString().slice(0, 10) === b.birth,
       );
       x.birth = b.birth;
     }
@@ -905,14 +973,11 @@ function clubApi(path, b, user, admin) {
     x.consent = !!b.consent;
     save("club", x, user);
     if (welcome) void notifyCustomer(user, "welcome", site().name);
-    const today = new Date().toLocaleDateString("sv-SE", {
-      timeZone: "Asia/Tehran",
-    });
     if (
       f.club &&
       x.birth &&
       f.birthday &&
-      x.birth.slice(5) === today.slice(5)
+      persianBirthday(x.birth) === persianBirthday(today)
     ) {
       const id = today.slice(0, 4) + "-" + user;
       if (!get("gift", id))
@@ -1162,7 +1227,7 @@ function connectApi(path, b, user, admin) {
         at: m.at,
         mine: m.sender === actor,
         label:
-          m.sender === t.customer ? "مشتری" : t.order ? "رستوران" : "پشتیبانی",
+          m.sender === t.customer ? "مشتری" : t.order ? "فروشگاه" : "پشتیبانی",
       })),
     };
   }
@@ -1205,7 +1270,7 @@ function connectApi(path, b, user, admin) {
 function api(path, b, ip) {
   check(b && typeof b === "object" && !Array.isArray(b));
   if (path === "/site")
-    return { ...site(), regions: site().cities.map(cityConfig) };
+    return { ...site(), storeTypes, regions: site().cities.map(cityConfig) };
   if (path === "/logout") return auth(path, b, ip);
   if (["/otp", "/verify"].includes(path)) {
     if (typeof b.phone === "string" && get("member", b.phone)?.blocked)
@@ -1277,6 +1342,7 @@ function api(path, b, ip) {
       "shop",
       {
         owner: user,
+        storeType: storeType(b.storeType),
         city: b.city || "سقز",
         id: randomUUID(),
         approved: false,
@@ -1303,6 +1369,12 @@ function api(path, b, ip) {
     };
   }
 
+  if (path === "/reverseAddress") {
+    check(user);
+    const shop = get("shop", str(b.shop));
+    check(active(shop) && b.pin && quote(shop, b.pin));
+    return reverseAddress(b.pin, user);
+  }
   if (path === "/quote") {
     const shop = get("shop", str(b.shop));
     check(active(shop));
@@ -1320,6 +1392,7 @@ function api(path, b, ip) {
         courier: s.courier || "restaurant",
         zones: s.zones,
         minutes: s.minutes,
+        storeType: storeType(s.storeType, s.category),
         category: s.category,
         image: s.image,
         city: s.city || "سقز",
@@ -1368,6 +1441,10 @@ function api(path, b, ip) {
     const items = priceList(s)
       .map((x, i) => ({ ...x, qty: amount(b.qty[i], 30) }))
       .filter((x) => x.qty);
+    if (b.selectedNames !== undefined) {
+      check(Array.isArray(b.selectedNames) && b.selectedNames.length === items.length &&
+        items.every((x, i) => x.name === b.selectedNames[i]));
+    }
     const shipping = quote(s, b.pin);
     check(shipping);
     const courier = s.courier ?? "restaurant";
@@ -1847,7 +1924,8 @@ function api(path, b, ip) {
         until: amount(b.until ?? 0, Number.MAX_SAFE_INTEGER),
         location: b.location ? point(b.location) : null,
         minutes: amount(b.minutes, 240),
-        category: str(b.category),
+        storeType: storeType(b.storeType || old?.storeType, b.category),
+        category: str(b.category || b.storeType),
         image: photo(b.image),
         expires:
           b.mode === "fixed" && approved
@@ -1864,12 +1942,7 @@ function api(path, b, ip) {
         fee: amount(b.fee),
         freeUntil: old?.freeUntil || (approved ? d.toISOString() : null),
         extras: shopExtras(b.extras, old?.extras),
-        items: b.items.map((x) => ({
-          name: str(x.name),
-          image: photo(x.image),
-          sold: x.sold === true,
-          price: amount(x.price) || str(null),
-        })),
+        items: menuItems(b.items),
       },
       admin ? "admin" : user,
     );
@@ -2125,6 +2198,7 @@ async function handleRequest(req, res) {
     [
       "/design/font.woff2",
       "/design/theme.css",
+      "/design/calendar.js",
       "/design/ui.js",
       "/design/events.js",
       "/design/connect.js",

@@ -6,7 +6,7 @@ setInterval(() => {
   for (const m of [pending, sessions, limits])
     for (const [k, v] of m) if (v.until < Date.now()) m.delete(k);
 }, 60000).unref();
-function allow(k, max, ms) {
+export function allow(k, max, ms) {
   let x = limits.get(k);
   if (!x || x.until <= Date.now())
     limits.set(k, (x = { until: Date.now() + ms, count: 0 }));

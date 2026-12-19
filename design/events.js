@@ -2,12 +2,7 @@ let catalog = { events: [], ads: [] },
   clickedAd = "",
   promo = null,
   estimateId = 0;
-const when = (t) =>
-  new Date(t).toLocaleString("fa-IR", {
-    timeZone: "Asia/Tehran",
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
+const when = iran.when;
 const types = ["میز", "تولد", "مراسم هفتگی"];
 const shopOptions = () =>
   data.shops
@@ -66,7 +61,7 @@ function browseEvents(i) {
     ["رزرو میز", "پک‌های تولد", "مراسم هفتگی"][i] +
     " در " +
     esc(city) +
-    '</h2><p>ساعت ایران • پرداخت در محل پس از تأیید رستوران</p></section><div id="grid">' +
+    '</h2><p>ساعت ایران • پرداخت در محل پس از تأیید فروشگاه</p></section><div id="grid">' +
     localEvents()
       .filter((x) => x.type === types[i])
       .map(
@@ -162,13 +157,7 @@ async function reservations(personal = false) {
         "</select>" +
         field("title", "عنوان", "text", "", "required") +
         field("description", "جزئیات پذیرایی و خدمات", "text", "", "required") +
-        field(
-          "start",
-          "اولین سانس به وقت ایران",
-          "datetime-local",
-          "",
-          "required",
-        ) +
+        iran.field("start", "اولین سانس به وقت ایران", "datetime", "", true) +
         box("repeat", "هر هفته، ۱۲ نوبت (برای مراسم هفتگی خودکار است)") +
         '<div class="pair">' +
         field(
@@ -249,10 +238,11 @@ async function reservations(personal = false) {
   f.onsubmit = async (e) => {
     e.preventDefault();
     const b = values(f);
+    if (!b.start) return f.elements.start.nextElementSibling.click();
     await api("eventSave", {
       ...b,
       key,
-      start: Date.parse(b.start + ":00+03:30"),
+      start: Number(b.start),
       price: +b.price,
       capacity: +b.capacity,
       repeat: !!b.repeat,
@@ -316,8 +306,8 @@ async function campaigns() {
     field("title", "متن بنر", "text", "", "required") +
     field("image", "نشانی تصویر") +
     '<div class="pair">' +
-    field("start", "شروع به وقت ایران", "datetime-local", "", "required") +
-    field("end", "پایان به وقت ایران", "datetime-local", "", "required") +
+    iran.field("start", "شروع به وقت ایران", "datetime", "", true) +
+    iran.field("end", "پایان به وقت ایران", "datetime", "", true) +
     "</div>" +
     field("cost", "قیمت جایگاه به تومان", "number", 0) +
     box("featured", "جایگاه اول فهرست") +
@@ -345,7 +335,7 @@ async function campaigns() {
       .join("") +
     '<form id="couponForm"><h2>کد تخفیف</h2>' +
     field("code", "کد انگلیسی") +
-    '<select name="shop"><option value="">همه رستوران‌ها</option>' +
+    '<select name="shop"><option value="">همه فروشگاه‌ها</option>' +
     shopOptions() +
     '</select><select name="kind"><option value="percent">درصدی</option><option value="fixed">تومان</option><option value="delivery">ارسال رایگان</option></select>' +
     field("zone", "نام محله اختیاری") +
@@ -353,7 +343,7 @@ async function campaigns() {
     field("min", "حداقل مبلغ غذا", "number", 0) +
     field("share", "درصد سهم سقز فود از هزینه تخفیف", "number", 100) +
     field("limit", "سقف کل استفاده، هر مشتری یک بار", "number", 100) +
-    field("end", "انقضا به وقت ایران", "datetime-local", "", "required") +
+    iran.field("end", "انقضا به وقت ایران", "datetime", "", true) +
     box("first", "فقط اولین سفارش") +
     "<button>ساخت کد</button></form>" +
     coupons
@@ -384,8 +374,10 @@ async function campaigns() {
       for (const input of e.target.querySelectorAll("input")) {
         if (input.type === "number") b[input.name] = input.valueAsNumber;
         if (input.type === "checkbox") b[input.name] = input.checked;
-        if (input.type === "datetime-local")
-          b[input.name] = Date.parse(input.value + ":00+03:30");
+        if (input.dataset.kind === "datetime") {
+          if (!input.value) return input.nextElementSibling.click();
+          b[input.name] = Number(input.value);
+        }
       }
       await api(path, { ...b, key });
       await campaigns();
@@ -439,13 +431,7 @@ async function club() {
           "text",
           localStorage.invite || "",
         )) +
-    field(
-      "birth",
-      "تاریخ تولد میلادی، فقط یک بار",
-      "date",
-      x.birth || "",
-      x.birth ? "readonly" : "",
-    ) +
+    iran.field("birth", "تاریخ تولد شمسی، فقط یک بار", "birth", x.birth, false, !!x.birth) +
     box("consent", "مایلم پیامک تبلیغاتی و یادآوری سبد دریافت کنم", x.consent) +
     '<button class="on">ذخیره و بررسی هدیه تولد</button></form>';
   el("member").onsubmit = async (e) => {
@@ -484,6 +470,7 @@ async function estimate() {
     courier: s.courier,
     pin,
     qty: q,
+    selectedNames: selectedNames(),
     extras: selectedExtras(),
     phone: me.phone,
     coupon,

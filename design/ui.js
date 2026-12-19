@@ -60,14 +60,15 @@ async function storefront() {
   const local = shops.filter((x) => x.city === city);
   const cats = [
     ...new Set([
-      ...siteInfo.categories,
-      ...local.map((x) => x.category || "غذا"),
+      ...siteInfo.storeTypes,
+      ...[...siteInfo.categories, ...local.map(x => x.category)]
+        .filter(c => c && c !== "غذا" && !knownType(c)),
     ]),
   ];
   app.innerHTML =
     '<aside id="hero"></aside><div class="search">' +
     icon("M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0") +
-    '<input id="query" type="search" aria-label="جست‌وجوی غذا یا رستوران" placeholder="جست‌وجوی غذا یا رستوران در ' +
+    '<input id="query" type="search" aria-label="جست‌وجوی غذا یا فروشگاه" placeholder="جست‌وجوی غذا یا فروشگاه در ' +
     esc(city) +
     '" oninput="show()"></div><div id="cats">' +
     ["همه", ...cats]
@@ -77,15 +78,15 @@ async function storefront() {
           (i ? esc(c) : "") +
           '" onclick="choose(this)">' +
           (i
-            ? pic(local.find((s) => s.category === c && s.image)?.image) || logo
+            ? typeIcon(c)
             : icon("M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z")) +
           esc(c) +
           "</button>",
       )
       .join("") +
-    '</div><div class="row heading"><h2>رستوران‌های ' +
+    '</div><div class="now-bar"><button type="button" id="food-now" aria-pressed="false" onclick="toggleAvailable()">الان کی غذا داره؟</button><span id="now-count" aria-live="polite"></span></div><div class="row heading"><h2>فروشگاه‌های ' +
     esc(city) +
-    '</h2><select aria-label="مرتب‌سازی رستوران‌ها" id="sort" onchange="sortShops()"><option value="">همه رستوران‌ها</option><option value="popular">محبوب‌ترین</option><option value="near">نزدیک‌ترین</option><option value="offer">تخفیف‌دار</option><option value="open">فقط باز</option></select></div><div id="grid"></div><section id="tracking"><input id="code" placeholder="کد پیگیری سفارش"><button onclick="track()">پیگیری سفارش</button><div id="state"></div></section>';
+    '</h2><select aria-label="مرتب‌سازی فروشگاه‌ها" id="sort" onchange="sortShops()"><option value="">همه فروشگاه‌ها</option><option value="popular">محبوب‌ترین</option><option value="near">نزدیک‌ترین</option><option value="offer">تخفیف‌دار</option><option value="open">فقط باز</option></select></div><div id="grid"></div><section id="tracking"><input id="code" placeholder="کد پیگیری سفارش"><button onclick="track()">پیگیری سفارش</button><div id="state"></div></section>';
   el("code").onkeydown = event => { if (event.key === "Enter") track(); };
   el("cats").hidden = !cats.length;
   const banners = siteInfo.banners.length
@@ -126,7 +127,7 @@ async function storefront() {
       "</span><h2>" +
       esc(x.title) +
       '</h2><button id="discover">مشاهده ' +
-      (x.query ? "پیشنهاد" : "رستوران‌ها") +
+      (x.query ? "پیشنهاد" : "فروشگاه‌ها") +
       ' ←</button></div><div id="dots">' +
       banners
         .map(
@@ -203,25 +204,33 @@ function score(s) {
   return s.reviews.reduce((a, r) => a + r.stars, 0) / (s.reviews.length || 1);
 }
 function resetSearch() {
+  el("food-now").setAttribute("aria-pressed", "false");
   el("query").value = el("sort").value = "";
   choose(el("cats").firstChild);
   el("query").focus();
 }
+function toggleAvailable() {
+  const button = el("food-now");
+  button.setAttribute("aria-pressed", button.getAttribute("aria-pressed") !== "true");
+  show();
+}
 function show() {
-  if (!el("grid")) return;
-  const normalize = value => value.replaceAll("ي","ی").replaceAll("ك","ک").replace(/[\s‌]+/g,"").toLowerCase();
-  const t = normalize(el("query").value),
-    sort = el("sort").value;
-  const matches = shops.filter(
-    (s) =>
-      s.city === city &&
-      (!category || (s.category || "غذا") === category) &&
-      normalize([s.name, s.category, ...s.items.map((x) => x.name)].join(" "))
-        .includes(t) &&
-      (sort !== "near" || (where && s.location)) &&
-      (sort !== "offer" || (s.discount && s.until > Date.now())) &&
-      (sort !== "open" || s.open),
-  );
+  if (!el("food-now")) return;
+  const t = normalizeFood(el("query").value), sort = el("sort").value;
+  const now = el("food-now").getAttribute("aria-pressed") === "true";
+  const matches = shops.filter(shop => {
+    if (shop.city !== city || (category && !matchesType(shop, category))) return false;
+    if (now && !shop.open) return false;
+    const available = shop.items.filter(item => !item.sold);
+    if (now && !available.length) return false;
+    const matchingFood = shop.items.filter(item => normalizeFood(item.name).includes(t));
+    const textMatch = [shop.name, typeOfStore(shop), shop.category].some(v => normalizeFood(v).includes(t));
+    if (matchingFood.length ? now && !matchingFood.some(item => !item.sold) : !textMatch) return false;
+    return (sort !== "near" || (where && shop.location)) &&
+      (sort !== "offer" || (shop.discount && shop.until > Date.now())) &&
+      (sort !== "open" || shop.open);
+  });
+  el("now-count").textContent = now ? money(matches.length) + " فروشگاه آمادهٔ سفارش" : "";
   matches.sort((a, b) =>
     sort === "popular"
       ? score(b) - score(a)
@@ -242,7 +251,7 @@ function show() {
           (pic(x.image) || logo) +
           '<span class="badge">' +
           (featured(x) ? "ویژه • تبلیغ • " : "") +
-          (x.open ? "باز" : "بسته") +
+          (x.open ? x.items.some(item => !item.sold) ? "باز" : "اتمام موجودی" : "بسته") +
           "</span>" +
           (x.discount && x.until > Date.now()
             ? '<span class="off">' +
@@ -258,14 +267,18 @@ function show() {
             ? score(x).toLocaleString("fa-IR", { maximumFractionDigits: 1 })
             : "جدید") +
           "</span></div><small>" +
-          esc(x.category) +
+          esc(typeOfStore(x)) + (x.category && x.category !== "غذا" && !knownType(x.category) ? " · " + esc(x.category) : "") +
           " · " +
           money(x.minutes) +
           " دقیقه" +
           (sort === "near"
             ? " · فاصله مستقیم " + distance(x).toFixed(1) + " کیلومتر"
             : "") +
-          '</small><hr><div class="row"><span>' +
+          '</small>' +
+          (now ? '<div class="available-food">' + esc(x.items.filter(i => !i.sold)
+            .sort((a,b) => Number(normalizeFood(b.name).includes(t)) - Number(normalizeFood(a.name).includes(t)))
+            .slice(0, 3).map(i => i.name).join("، ")) + '</div>' : "") +
+          '<hr><div class="row"><span>' +
           courierName(x.courier) +
           "<br>" +
           money(
@@ -278,12 +291,12 @@ function show() {
           ' onclick="menu(' +
           shops.indexOf(x) +
           ')">' +
-          (x.open ? "مشاهده منو" : esc(x.start || "بسته")) +
+          (x.open ? "مشاهده منو" : iran.digits(esc(x.start || "بسته"))) +
           "</button></div></article>",
       )
-      .join("") || (t || sort || category
-        ? '<section class="empty">نتیجه‌ای پیدا نشد. <button onclick="resetSearch()">پاک کردن فیلترها</button></section>'
-        : '<section class="empty"><b>هنوز رستورانی در این شهر ثبت نشده است.</b><br><button onclick="account()">حساب من و ثبت رستوران</button></section>');
+      .join("") || (now || t || sort || category
+        ? '<section class="empty">' + (now ? "در این جست‌وجو فعلاً غذای موجودی نیست." : "نتیجه‌ای پیدا نشد.") + ' <button onclick="resetSearch()">پاک کردن فیلترها</button></section>'
+        : '<section class="empty"><b>هنوز فروشگاهی در این شهر ثبت نشده است.</b><br><button onclick="account()">حساب من و ثبت فروشگاه</button></section>');
   tickDeals();
 }
 function tickDeals() {
@@ -358,7 +371,7 @@ function dashboard(v) {
             (3 + (70 * n) / Math.max(1, ...series)) +
             'px"></div>' +
             days[i].toLocaleDateString("fa-IR", {
-              weekday: "short",
+              weekday: "long",
               timeZone: "Asia/Tehran",
             }) +
             "</div>",
@@ -444,7 +457,7 @@ function uploader(f, title, done) {
   label.innerHTML =
     title +
     '<input type="file" accept="image/jpeg,image/png,image/webp"><small></small>';
-  f.querySelector("button.on").before(label);
+  (f.querySelector("button.on") || f.querySelector("details span")).before(label);
   label.querySelector("input").onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -468,12 +481,6 @@ function uploader(f, title, done) {
   };
 }
 function extraShop(f, x) {
-  const value = (k) => esc(x[k] || "");
-  const until = x.until
-    ? new Date(x.until - new Date(x.until).getTimezoneOffset() * 60000)
-        .toISOString()
-        .slice(0, 16)
-    : "";
   f.insertAdjacentHTML(
     "afterbegin",
     '<h2>مشخصات فروشگاه</h2><label>شهر<select name="city">' +
@@ -487,15 +494,14 @@ function extraShop(f, x) {
             "</option>",
         )
         .join("") +
-      '</select></label><button type="button" id="storePin">ثبت موقعیت فعلی رستوران</button><small id="pinStatus"></small><div class="pair"><label>باز شدن به وقت ایران<input name="start" type="time" value="' +
-      value("start") +
-      '"></label><label>بسته شدن<input name="end" type="time" value="' +
-      value("end") +
-      '"></label><label>درصد تخفیف کل منو<input type="number" min="0" max="90" name="discount" value="' +
+      '</select></label><button type="button" id="storePin">ثبت موقعیت فعلی فروشگاه</button><small id="pinStatus"></small><div class="pair">' +
+      iran.field("start", "باز شدن به وقت ایران", "clock", x.start) +
+      iran.field("end", "بسته شدن به وقت ایران", "clock", x.end) +
+      '<label>درصد تخفیف کل منو<input type="number" min="0" max="90" name="discount" value="' +
       (x.discount || 0) +
-      '"></label><label>پایان تخفیف به وقت دستگاه<input type="datetime-local" name="until" value="' +
-      until +
-      '"></label></div>',
+      '"></label>' +
+      iran.field("until", "پایان تخفیف به وقت ایران", "datetime", x.until) +
+      '</div>',
   );
   f.storePoint = x.location;
   el("pinStatus").textContent = x.location ? "ثبت شده" : "ثبت نشده";
@@ -507,26 +513,14 @@ function extraShop(f, x) {
       },
       () => alert("موقعیت در دسترس نیست"),
     );
-  uploader(f, "عکس رستوران", (url) => (f.elements.image.value = url));
-  f.querySelector("button.on").insertAdjacentHTML(
-    "beforebegin",
-    '<label>شماره خط غذا در منو برای بارگذاری عکس<input type="number" id="line" min="1" value="1"></label>',
-  );
-  uploader(f, "عکس غذا", (url) => {
-    const rows = f.elements.items.value.split("\n"),
-      i = +el("line").value - 1;
-    if (!rows[i]) throw Error("شماره خط غذا را بررسی کنید");
-    const row = rows[i].split("|");
-    row[2] = url;
-    rows[i] = row.join("|");
-    f.elements.items.value = rows.join("\n");
-  });
+  uploader(f, "عکس فروشگاه", (url) => (f.elements.image.value = url));
+
 }
 let extras = [];
 function editExtras(f, x) {
-  f.elements.items.parentElement.insertAdjacentHTML(
+  el("menu-editor").insertAdjacentHTML(
     "afterend",
-    '<section id="extraEditor"><h3>اقلام جانبی اختیاری</h3><small>قیمت هر واحد به تومان است. برای قلم رایگان صفر وارد کنید.</small><div id="extraRows"></div><button type="button" onclick="addExtra()">+ قلم جدید</button><button type="button" onclick="addExtra({name: &quot;قاشق و چنگال&quot;})">+ قاشق و چنگال</button><button type="button" onclick="addExtra({name: &quot;نان اضافه&quot;})">+ نان اضافه</button></section>',
+    '<section id="extraEditor"><h3>افزودنی‌ها و اقلام جانبی</h3><small>قیمت هر واحد به تومان است. برای قلم رایگان صفر وارد کنید.</small><div id="extraRows"></div><button type="button" onclick="addExtra()">+ قلم جدید</button><button type="button" onclick="addExtra({name: &quot;قاشق و چنگال&quot;})">+ قاشق و چنگال</button><button type="button" onclick="addExtra({name: &quot;نان اضافه&quot;})">+ نان اضافه</button><button type="button" onclick="addExtra({name: &quot;پنیر اضافه&quot;})">＋ پنیر اضافه</button><button type="button" onclick="addExtra({name: &quot;سس اضافه&quot;})">＋ سس اضافه</button></section>',
   );
   for (const row of x.extras || []) addExtra(row);
 }
@@ -584,7 +578,7 @@ function checkoutExtras() {
             )
             .join("")
         : "") +
-      '<label>توضیحات برای رستوران (اختیاری)<textarea id="customerNote" maxlength="500" placeholder="مثلاً بدون پیاز، سس جدا باشد"></textarea></label></div>',
+      '<label>توضیحات برای فروشگاه (اختیاری)<textarea id="customerNote" maxlength="500" placeholder="مثلاً بدون پیاز، سس جدا باشد"></textarea></label></div>',
   );
   el("pay").insertAdjacentHTML("beforebegin", '<div id="priceLines"></div>');
 }
@@ -614,7 +608,8 @@ function line(title, value) {
 function bill() {
   const food = q.reduce((n, v, i) => n + v * s.items[i].price, 0);
   el("priceLines").innerHTML =
-    line("غذا", money(food)) +
+    s.items.map((x, i) => q[i] ? line(esc(x.name) + " × " + money(q[i]), money(x.price * q[i])) : "").join("") +
+    line("جمع غذا", money(food)) +
     line("اقلام جانبی", money(extrasCost())) +
     line("ارسال", fee === null ? "انتخاب مقصد" : money(fee)) +
     (promo
@@ -670,7 +665,7 @@ function invoice(i, kitchen = false) {
     '</h3><div dir="ltr">#' +
     esc(o.id.slice(0, 8).toUpperCase()) +
     "</div>" +
-    new Date(o.at).toLocaleString("fa-IR", { timeZone: "Asia/Tehran" }) +
+    iran.when(o.at) +
     "<hr>" +
     line("وضعیت", esc(o.status)) +
     line("ارسال", courierName(o.courier)) +
@@ -766,7 +761,7 @@ async function wallet(shop = null) {
           " • " +
           money(x.amount) +
           " تومان<br><small>" +
-          new Date(x.at).toLocaleString("fa-IR") +
+          iran.when(x.at) +
           " " +
           esc(x.receipt || "") +
           "</small></article>",
@@ -850,7 +845,7 @@ function report() {
   el("report").innerHTML =
     '<div class="metrics">' +
     [
-      ["سهم رستوران", rest],
+      ["سهم فروشگاه", rest],
       ["کمیسیون پس از یارانه", platform],
       ["کرایه پیک سقز فود", drivers],
     ]
@@ -1007,3 +1002,133 @@ const navigationIcons = [
 document.querySelectorAll("body > nav button").forEach((button, i) => {
   button.insertAdjacentHTML("afterbegin", icon(navigationIcons[i]));
 });
+
+function normalizeFood(value) {
+  return String(value || "").replaceAll("ي","ی").replaceAll("ك","ک").replace(/[\s‌-]+/g,"").toLowerCase();
+}
+function knownType(label) {
+  return siteInfo.storeTypes.find(t => normalizeFood(t) === normalizeFood(label));
+}
+function typeOfStore(store) {
+  return store.storeType || knownType(store.category) || "رستوران";
+}
+function matchesType(store, type) {
+  const actual = typeOfStore(store);
+  return type === actual || type === (knownType(store.category) || store.category) ||
+    (type === "فست‌فود" && ["پیتزا","ساندویچ"].includes(actual));
+}
+function typeIcon(type) {
+  const symbol = ["🍽️","🍔","🍕","☕","🍰","🍦","🍲","🥪","🥐"][siteInfo.storeTypes.indexOf(type)];
+  return symbol ? '<span aria-hidden="true">' + symbol + '</span>' : logo;
+}
+function typeSelector(shop = {}) {
+  return '<label>نوع فعالیت<select name="storeType">' + siteInfo.storeTypes.map(type =>
+    '<option ' + (type === typeOfStore(shop) ? "selected" : "") + '>' + esc(type) + '</option>').join("") + '</select></label>';
+}
+function registerStore() {
+  const dialog = document.createElement("dialog");
+  dialog.className = "backups";
+  dialog.innerHTML = '<form><h2>ثبت فروشگاه در ' + esc(city) + '</h2><label>نام فروشگاه<input required name="name" maxlength="100"></label>' +
+    typeSelector() + '<button class="on">ثبت درخواست</button><button type="button">انصراف</button></form>';
+  const form = dialog.querySelector("form");
+  form.querySelector('[type=button]').onclick = () => dialog.close();
+  dialog.onclose = () => dialog.remove();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    await api("register", { ...Object.fromEntries(new FormData(form)), city });
+    dialog.close();
+    account();
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+}
+function menuRowValue(row) {
+  const read = key => row.querySelector('[data-item="' + key + '"]');
+  return {
+    name: read("name").value.trim(), price: read("price").valueAsNumber,
+    size: read("size").value.trim(), combo: read("combo").value.trim(),
+    image: read("image").value.trim(), sold: read("sold").checked,
+  };
+}
+function addMenuRow(item = {}, after) {
+  const rows = el("menu-rows");
+  if (rows.children.length >= 100) return alert("حداکثر ۱۰۰ گزینه در هر منو مجاز است.");
+  const row = document.createElement("div");
+  row.className = "menu-row";
+  row.innerHTML = `
+    <div class="pair">
+      <label>نام غذا<input data-item="name" maxlength="100" required placeholder="مثلاً پیتزا مخصوص"></label>
+      <label>قیمت نهایی (تومان)<input data-item="price" type="number" min="1" max="1000000000" required></label>
+      <label>سایز (اختیاری)<input data-item="size" maxlength="32" placeholder="بزرگ"></label>
+      <label>ترکیب (اختیاری)<input data-item="combo" maxlength="80" placeholder="با نوشابه و سیب‌زمینی"></label>
+    </div>
+    <details><summary>عکس غذا</summary><label>نشانی تصویر<input data-item="image" dir="ltr"></label><span></span></details>
+    <div class="row"><label><input data-item="sold" type="checkbox" style="width:auto"> ناموجود</label>
+    <button type="button" data-copy>＋ سایز یا ترکیب جدید</button><button type="button" data-remove>حذف</button></div>`;
+  for (const input of row.querySelectorAll("[data-item]")) {
+    if (input.type === "checkbox") input.checked = !!item.sold;
+    else input.value = item[input.dataset.item] ?? "";
+  }
+  uploader(row, "بارگذاری عکس غذا", url => row.querySelector('[data-item="image"]').value = url);
+  row.querySelector("[data-copy]").onclick = () => {
+    const copy = menuRowValue(row);
+    addMenuRow({ ...copy, size: "", combo: "", sold: false }, row);
+  };
+  row.querySelector("[data-remove]").onclick = () => row.remove();
+  if (after) {
+    after.after(row);
+    row.querySelector('[data-item="size"]').focus();
+  } else rows.append(row);
+}
+function importMenu() {
+  const input = el("bulk-menu");
+  const lines = input.value.trim().split(/\n/).filter(x => x.trim());
+  const rows = el("menu-rows");
+  const empty = rows.children.length === 1 && !menuRowValue(rows.firstChild).name;
+  if (lines.length + rows.children.length - Number(empty) > 100) return alert("حداکثر ۱۰۰ گزینه مجاز است.");
+  if (empty && lines.length) rows.firstChild.remove();
+  for (const line of lines) {
+    const [name, price, image, sold, size, combo] = line.split("|").map(t => t.trim());
+    addMenuRow({ name, price, image, sold: sold === "1", size, combo });
+  }
+  input.value = "";
+}
+function readMenu() {
+  const rows = Array.from(el("menu-rows").children, menuRowValue);
+  if (!rows.length) throw Error("حداقل یک غذا وارد کنید.");
+  if (el("bulk-menu").value.trim()) throw Error("ابتدا «افزودن به منو» را بزنید.");
+  const seen = new Set();
+  for (const item of rows) {
+    const key = JSON.stringify([item.name,item.size,item.combo]);
+    if ((item.size || item.combo) && seen.has(key)) throw Error("سایز و ترکیب تکراری برای " + item.name);
+    seen.add(key);
+  }
+  return rows;
+}
+function selectedNames() {
+  return s.items.filter((_, i) => q[i]).map(item => item.name);
+}
+function menuChoices(items) {
+  const groups = new Map();
+  items.forEach((item, i) => {
+    const name = item.baseName || item.name;
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(i);
+  });
+  return Array.from(groups, ([name, indexes]) =>
+    '<div class="meal"><h3>' + esc(name) + '</h3>' + indexes.map(i => {
+      const item = items[i];
+      const option = [item.size, item.combo].filter(Boolean).join(" • ");
+      return `<div class="row meal-option">
+        ${item.image ? pic(item.image) : ""}
+        <div>${option ? '<b>' + esc(option) + '</b><br>' : indexes.length > 1 ? "ساده<br>" : ""}
+          ${item.original > item.price ? "<del>" + money(item.original) + "</del> " : ""}
+          ${money(item.price)} تومان
+        </div>
+        <div class="quantity" dir="ltr">
+          <button aria-label="افزودن" ${item.sold ? "disabled" : ""} onclick="change(${i},1)">${item.sold ? "تمام شد" : "+"}</button>
+          <span id="q${i}">۰</span>
+          <button aria-label="کم کردن" onclick="change(${i},-1)">−</button>
+        </div></div>`;
+    }).join("") + '</div>').join("");
+}

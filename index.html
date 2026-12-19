@@ -279,7 +279,7 @@
               });
               if (sharing === id)
                 el("gpsStatus").textContent =
-                  "موقعیت فعال • " + new Date().toLocaleTimeString("fa-IR");
+                  "موقعیت فعال • " + iran.clock(Date.now());
             } catch {
               stopGPS();
             }
@@ -306,7 +306,7 @@
           if (box !== el("last")) return;
           view.follow?.(pos);
           box.textContent = pos
-            ? "آخرین دریافت " + new Date(pos.at).toLocaleTimeString("fa-IR")
+            ? "آخرین دریافت " + iran.clock(pos.at)
             : "موقعیت تازه‌ای دریافت نشده";
         } catch {
           if (box === el("last")) {
@@ -463,7 +463,12 @@
         field("FARAZ_PARAM", "نام متغیر کد در هر دو پترن", "code") +
         "<small>دو پترن تأییدشده و متفاوت از پنل فراز وارد کنید.</small></section><section><h2>نقشه نشان</h2>" +
         field("NESHAN_WEB_KEY", "کلید عمومی وب", "web.…") +
-        '<small>این کلید برای کاربران سایت قابل مشاهده است. آن را به دامنه سایت محدود کنید.</small></section><section><h2>پرداخت هنگام تحویل</h2>پرداخت نقدی فعال است.<label><input style="width:auto" type="checkbox" name="pos" ' +
+        '<small>این کلید برای کاربران سایت قابل مشاهده است. آن را به دامنه سایت محدود کنید.</small>' +
+        '<label>کلید سرویس تبدیل مختصات به آدرس<input type="password" dir="ltr" name="newReverseKey" autocomplete="new-password" placeholder="service.…"></label>' +
+        (c.hasReverseKey
+          ? '<small>کلید ذخیره شده است. برای حفظ آن کادر را خالی بگذارید.</small><label><input type="checkbox" style="width:auto" name="removeReverseKey"> حذف کلید سرویس نشانی</label>'
+          : '<small>برای تکمیل خودکار نشانی، در نشان سرویس تبدیل مختصات به آدرس را برای IP سرور فعال کنید.</small>') +
+        '</section><section><h2>پرداخت هنگام تحویل</h2>پرداخت نقدی فعال است.<label><input style="width:auto" type="checkbox" name="pos" ' +
         (c.pos ? "checked" : "") +
         '> کارت‌خوان در محل برای همه فروشگاه‌ها و پیک‌ها</label><small>فقط در صورت دسترسی همه پیک‌ها به کارت‌خوان فعال کنید.</small></section><button class="on">ذخیره تنظیمات</button> <output id="saved"></output></form>';
       el("servicesForm").onsubmit = async (e) => {
@@ -476,6 +481,7 @@
           pos: !!values.pos,
         });
         form.elements.newToken.value = "";
+        form.elements.newReverseKey.value = "";
         if (result.NESHAN_WEB_KEY !== c.NESHAN_WEB_KEY) {
           alert("تنظیمات ذخیره شد. برای اعمال نقشه صفحه تازه می‌شود.");
           location.reload();
@@ -584,7 +590,7 @@
       return v === "platform"
         ? "پیک سقز فود"
         : v === "restaurant"
-          ? "پیک رستوران"
+          ? "پیک فروشگاه"
           : "پیک ثبت نشده";
     }
     async function focusTracking() {
@@ -613,43 +619,16 @@
       window.scrollTo(0,0);
       const options = await api("paymentOptions");
       s = shops[i];
-      if (!s.open) return alert("رستوران بسته است");
+      if (!s.open) return alert("فروشگاه بسته است");
       q = s.items.map(() => 0);
       app.innerHTML =
-        '<section class="food-menu"><button onclick="home()">→ بازگشت به رستوران‌ها</button><h2>' +
+        '<section class="food-menu"><button onclick="home()">→ بازگشت به فروشگاه‌ها</button><h2>' +
         esc(s.name) +
         '</h2><button onclick="favorite()">♡ علاقه‌مندی</button><details><summary>نظر مشتریان (' + money(s.reviews.length) + ')</summary>' +
         s.reviews
           .map((r) => "<p>★ " + r.stars + " " + esc(r.text) + "</p>")
           .join("") +
-        '</details>' + s.items
-          .map(
-            (x, j) =>
-              '<hr><div class="row">' +
-              (x.image
-                ? '<img referrerpolicy="no-referrer" src="' +
-                  esc(x.image) +
-                  '">'
-                : "") +
-              esc(x.name) +
-              " • " +
-              (x.original > x.price
-                ? "<del>" + money(x.original) + "</del> "
-                : "") +
-              money(x.price) +
-              '<div class="quantity" dir="ltr"><button aria-label="افزودن" ' +
-              (x.sold ? "disabled" : "") +
-              ' onclick="change(' +
-              j +
-              ',1)">' +
-              (x.sold ? "تمام شد" : "+") +
-              '</button> <span id="q' +
-              j +
-              '">۰</span> <button aria-label="کم کردن" onclick="change(' +
-              j +
-              ',-1)">−</button></div></div>',
-          )
-          .join("") +
+        '</details>' + menuChoices(s.items) +
         '</section><form onsubmit="event.preventDefault();buy(this)"><h2>تکمیل سفارش</h2><input readonly value="' +
         (me?.phone || "") +
         '" id="phone"  placeholder="موبایل مثل 09123456789" pattern="09[0-9]{9}"><input required maxlength="400" id="address" list="addresses"  placeholder="نشانی کامل در ' +
@@ -663,7 +642,7 @@
         ]
           .map((a) => '<option value="' + esc(a) + '">')
           .join("") +
-        "</datalist><p>ارسال با " +
+        '</datalist><small id="addressStatus" role="status"></small><p>ارسال با ' +
         courierName(s.courier) +
         '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><b id="fare"></b><label>روش پرداخت<select id="payment"><option value="cash">نقدی در محل</option>' +
         (options.online
@@ -807,6 +786,28 @@
       pin = null;
       requestId++;
       const box = el("destination");
+      const address = el("address"), status = el("addressStatus");
+      let autoAddress = "", edited = false, lookup;
+      address.oninput = () => {
+        edited = true;
+        status.textContent = "";
+      };
+      async function fillAddress(id, destination) {
+        const current = () => !edited && id === requestId && box === el("destination");
+        if (!current()) return;
+        try {
+          const result = await api("reverseAddress", { shop: s.id, pin: destination });
+          if (!current()) return;
+          if (!result.address) {
+            status.textContent = result.message;
+            return;
+          }
+          address.value = autoAddress = result.address;
+          status.textContent = "نشانی از نقشه ثبت شد. پلاک و واحد را اضافه کنید.";
+        } catch {
+          if (current()) status.textContent = "دریافت نشانی ممکن نشد. نشانی را بنویسید.";
+        }
+      }
       fee = s.zones?.length ? null : s.delivery;
       el("fare").textContent =
         fee === null
@@ -816,6 +817,11 @@
         if (box !== el("destination")) return;
         const id = ++requestId;
         pin = p;
+        clearTimeout(lookup);
+        if (address.value === autoAddress) address.value = "";
+        autoAddress = "";
+        edited = false;
+        status.textContent = "";
         fee = null;
         updateBill();
         el("fare").textContent = "محاسبه کرایه…";
@@ -823,6 +829,12 @@
           const result = await api("quote", { shop: s.id, pin });
           if (id !== requestId || box !== el("destination")) return;
           fee = result.fee ?? null;
+          if (fee !== null && !edited) {
+            if (token) {
+              status.textContent = "در حال دریافت نشانی از نشان…";
+              lookup = setTimeout(() => fillAddress(id, p), 350);
+            } else status.textContent = "برای دریافت خودکار نشانی ابتدا وارد حساب شوید.";
+          }
           el("fare").textContent = result.outside
             ? "مقصد خارج از محدوده ارسال است"
             : (result.zone || "ارسال") + " • " + money(fee) + " تومان";
@@ -919,6 +931,7 @@
           courier: s.courier,
           pin,
           qty: q,
+          selectedNames: selectedNames(),
           extras: selectedExtras(),
           note: el("customerNote").value.trim(),
           ad: clickedAd,
@@ -1007,7 +1020,7 @@
         rows.replaceChildren();
         for (const { name, time, size } of items) {
           const label = { daily: "روزانه", manual: "دستی", before: "پیش از بازیابی" }[name.split("-")[0]] +
-            " • " + new Date(time).toLocaleString("fa-IR");
+            " • " + iran.when(time);
           const row = document.createElement("div");
           const title = document.createElement("span");
           title.textContent = label + " • " + Math.ceil(size / 1024).toLocaleString("fa-IR") + " کیلوبایت";
@@ -1095,7 +1108,7 @@
       app.innerHTML = `
         <div class="workspace">
           <div class="panel-top">
-            <h2>${v ? "پنل رستوران" : "مدیریت " + esc(siteInfo.name)}</h2>
+            <h2>${v ? "پنل فروشگاه" : "مدیریت " + esc(siteInfo.name)}</h2>
             <button onclick="${v ? "logout()" : "home()"}">خروج از پنل</button>
           </div>
           <div class="page-strip">
@@ -1107,7 +1120,7 @@
             <div class="order-tools">
               <div class="row"><h2>سفارش‌ها</h2><button onclick="admin(vendor)">تازه‌سازی ↻</button></div>
               <div class="order-filters">
-                <input type="search" id="order-search" placeholder="جست‌وجوی کد، موبایل یا رستوران" oninput="filterOrders(1)">
+                <input type="search" id="order-search" placeholder="جست‌وجوی کد، موبایل یا فروشگاه" oninput="filterOrders(1)">
                 <select id="order-status" aria-label="وضعیت سفارش" onchange="filterOrders(1)">
                   <option value="">همه وضعیت‌ها</option><option value="active">در جریان</option>
                   <option>جدید</option><option>تأیید</option><option>ارسال</option><option>تحویل</option><option>لغو</option>
@@ -1126,7 +1139,7 @@
       countInbox();
       const pages = [
         ["orders", "سفارش‌ها", paintPanel],
-        ["shops", "رستوران‌ها", shopPage],
+        ["shops", "مدیریت فروشگاه‌ها", shopPage],
         ["bookings", "رزروها", reservations],
         ["messages", "پیام‌ها", threads],
         ["finance", v ? "مطالبات" : "امور مالی", v ? () => wallet(data.shops[0].id) : finance],
@@ -1166,10 +1179,10 @@
     }
     function shopPage() {
       el("panel").innerHTML = `<section class="shop-list">
-        <div class="row"><h2>رستوران‌ها (${money(data.shops.length)})</h2>
-        ${vendor ? "" : '<button class="on" onclick="edit()">＋ رستوران جدید</button>'}</div>
-        ${data.shops.length > 5 ? '<input type="search" placeholder="نام رستوران" oninput="filterShops(this)">' : ""}
-        ${data.shops.map((x,i) => '<button data-shop onclick="edit(' + i + ')">' + esc(x.name) + '</button>').join("") || '<p>هنوز رستورانی ثبت نشده است.</p>'}
+        <div class="row"><h2>فروشگاه‌ها (${money(data.shops.length)})</h2>
+        ${vendor ? "" : '<button class="on" onclick="edit()">＋ فروشگاه جدید</button>'}</div>
+        ${data.shops.length > 5 ? '<input type="search" placeholder="نام فروشگاه" oninput="filterShops(this)">' : ""}
+        ${data.shops.map((x,i) => '<button data-shop onclick="edit(' + i + ')">' + esc(x.name) + " • " + esc(typeOfStore(x)) + '</button>').join("") || '<p>هنوز فروشگاهی ثبت نشده است.</p>'}
       </section>`;
     }
     function maintenancePage() {
@@ -1273,7 +1286,7 @@
         "beforeend",
         "<p>فروش تحویل شده " +
           money(sold.reduce((a, o) => a + o.subtotal, 0)) +
-          "<br>کرایه پیک رستوران " +
+          "<br>کرایه پیک فروشگاه " +
           fares("restaurant") +
           " • کرایه پیک سقز فود " +
           fares("platform") +
@@ -1297,7 +1310,7 @@
                   o.id +
                   '" onclick="orderChat(this.dataset.id)">پیام به مشتری</button>'
                 : "") +
-              new Date(o.at).toLocaleString("fa-IR") +
+              iran.when(o.at) +
               "<br>" +
               o.items.map((x) => esc(x.name) + " × " + x.qty).join("، ") +
               orderDetails(o) +
@@ -1391,8 +1404,8 @@
               "<article>" +
               r.seq +
               " • " +
-              r.at +
-              " UTC • " +
+              iran.when(r.at.replace(" ", "T") + "Z") +
+              " • " +
               esc(r.kind) +
               "<br>" +
               esc(r.actor) +
@@ -1421,7 +1434,7 @@
         '<form id="shop">' +
         [
           ["name", "نام"],
-          ["category", "دسته‌بندی"],
+          ["category", "دسته‌بندی تکمیلی (اختیاری)"],
           ["minutes", "زمان آماده‌سازی به دقیقه"],
           ["image", "لینک تصویر https"],
           ["delivery", "ارسال"],
@@ -1432,10 +1445,10 @@
             ([k, t]) =>
               "<label>" +
               t +
-              '<input required name="' +
+              '<input ' + (k === "category" ? "" : "required ") + 'name="' +
               k +
               '" value="' +
-              esc(x[k] ?? ({ minutes: 30, category: "غذا" }[k] || "")) +
+              esc(k === "category" && x.category === x.storeType ? "" : x[k] ?? ({ minutes: 30 }[k] || "")) +
               '" ' +
               (["category", "name", "image"].includes(k)
                 ? ""
@@ -1445,23 +1458,21 @@
           .join("") +
         '<select name="mode"><option value="percent">درصدی</option><option value="fixed" ' +
         (x.mode === "fixed" ? "selected" : "") +
-        '>ثابت از ماه اول</option></select><label>منو، هر خط نام و قیمت مثل کباب|150000|https://example.org/a.jpg|0 (برای اتمام موجودی عدد آخر ۱ باشد)<textarea required name="items" rows="6" style="width:100%">' +
-        esc(
-          x.items
-            .map((y) =>
-              [y.name, y.price, y.image || "", y.sold ? 1 : 0].join("|"),
-            )
-            .join("\n"),
-        ) +
-        '</textarea></label><label><input style="width:auto" type=checkbox name=open ' +
+        '>ثابت از ماه اول</option></select><section id="menu-editor"><h3>منوی فروشگاه</h3>' +
+        '<small>برای یک غذا با چند قیمت، «سایز یا ترکیب جدید» را بزنید و قیمت نهایی هر گزینه را وارد کنید.</small>' +
+        '<div id="menu-rows"></div><button type="button" onclick="addMenuRow()">＋ غذای جدید</button>' +
+        '<details><summary>ورود گروهی منو</summary><small>هر خط نام|قیمت|تصویر|ناموجود|سایز|ترکیب</small><textarea id="bulk-menu" placeholder="پیتزا|250000||0|بزرگ|با نوشابه"></textarea><button type="button" onclick="importMenu()">افزودن به منو</button></details></section>' +
+        '<label><input style="width:auto" type=checkbox name=open ' +
         (x.open ? "checked" : "") +
         '> فعال</label><button class="on">ذخیره</button></form>';
       const f = el("shop");
       extraShop(f, x);
+      f.elements.namedItem("name").parentElement.insertAdjacentHTML("afterend", typeSelector(x));
+      for (const item of x.items.length ? x.items : [{}]) addMenuRow(item);
       editExtras(f, x);
       f.insertAdjacentHTML(
         "afterbegin",
-        '<label>مسئول ارسال <select name="courier"><option value="restaurant">پیک خود رستوران</option><option value="platform">پیک سقز فود</option></select></label><small>پیک سقز فود را فقط با هماهنگی قبلی انتخاب کنید. اعزام دستی است.</small>',
+        '<label>مسئول ارسال <select name="courier"><option value="restaurant">پیک خود فروشگاه</option><option value="platform">پیک سقز فود</option></select></label><small>پیک سقز فود را فقط با هماهنگی قبلی انتخاب کنید. اعزام دستی است.</small>',
       );
       f.elements.courier.value = x.courier ?? "restaurant";
       editZones(f, x);
@@ -1483,7 +1494,7 @@
               ">تأیید مدیر</label>") +
           (expiry
             ? "<p>پایان اشتراک " +
-              expiry.toLocaleDateString("fa-IR") +
+              iran.when(expiry) +
               (expiry - Date.now() < 259200000 ? " • نیاز به تمدید" : "") +
               "</p>" +
               (!vendor
@@ -1498,6 +1509,8 @@
       el("shop").onsubmit = async (e) => {
         e.preventDefault();
         let b = Object.fromEntries(new FormData(e.target));
+        if (!!b.start !== !!b.end) return alert("هر دو ساعت باز و بسته شدن را مشخص یا پاک کنید.");
+        if (+b.discount > 0 && !b.until) return alert("تاریخ و ساعت پایان تخفیف را انتخاب کنید.");
         await api("shop", {
           ...b,
           key,
@@ -1509,17 +1522,11 @@
           fee: +b.fee,
           delivery: +b.delivery,
           discount: +b.discount,
-          until: b.until ? Date.parse(b.until) : 0,
+          until: Number(b.until),
           location: f.storePoint,
           zones: zoneDraft,
           extras: readExtras(),
-          items: b.items
-            .trim()
-            .split("\n")
-            .map((l) => {
-              let [name, p, image, sold] = l.split("|");
-              return { name, price: +p, image, sold: sold === "1" };
-            }),
+          items: readMenu(),
         });
         admin(vendor);
       };
@@ -1590,7 +1597,7 @@
         "<section>" +
         me.phone +
         ' <button onclick="logout()">خروج</button><button onclick="threads()">پیام‌ها و تیکت‌ها</button><button onclick="inbox()">اعلان‌ها</button><button onclick="reservations(true)">رزروهای من</button><button onclick="club()">باشگاه و دعوت</button><button onclick="wallet()">کیف پول</button><button onclick="drivers()">پنل پیک</button><button id="vendor">' +
-        (me.shops.length ? "پنل رستوران" : "ثبت رستوران") +
+        (me.shops.length ? "پنل فروشگاه" : "ثبت فروشگاه") +
         '</button><h3>نشانی‌ها</h3><textarea style="width:100%" rows=3 id="addr" placeholder="هر خط یک نشانی">' +
         esc(profile.addresses.join("\n")) +
         '</textarea><button id="save">ذخیره</button><button id="gps">افزودن موقعیت فعلی</button><h3>علاقه‌مندی‌ها</h3>' +
@@ -1626,11 +1633,7 @@
           context ??= new AudioContext();
           return admin(true);
         }
-        let name = prompt("نام رستوران");
-        if (name) {
-          await api("register", { name, city });
-          account();
-        }
+        registerStore();
       };
     }
     function customerRows() {
@@ -1649,7 +1652,7 @@
             paymentText(o) +
             '<button data-id="' +
             o.id +
-            '" onclick="orderChat(this.dataset.id)">پیام به رستوران</button>' +
+            '" onclick="orderChat(this.dataset.id)">پیام به فروشگاه</button>' +
             orderDetails(o) +
             (o.driver && o.status === "ارسال"
               ? '<button onclick="live(' + i + ')">موقعیت پیک</button>'
@@ -1670,6 +1673,7 @@
       }
     }
   </script>
+  <script src="/design/calendar.js"></script>
   <script src="/design/connect.js"></script>
   <script src="/design/events.js"></script>
   <script src="/design/ui.js"></script>

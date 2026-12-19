@@ -1,5 +1,6 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -55,6 +56,11 @@ try {
     rmSync(dir, { recursive: true });
   }
   const base = "http://127.0.0.1:31877";
+  const calendar = await (await real(base + "/design/calendar.js")).text();
+  const iran = runInNewContext(calendar + "\niran");
+  assert.equal(iran.when("2027-03-20T20:35:00Z"), "یکشنبه، ۱ فروردین ۱۴۰۶ • ۰۰:۰۵");
+  assert.match(iran.when("2025-03-20T20:29:00Z"), /۳۰ اسفند ۱۴۰۳ • ۲۳:۵۹/);
+  assert.match(iran.when("2025-03-20T20:30:00Z"), /۱ فروردین ۱۴۰۴ • ۰۰:۰۰/);
   const manifest = await (await real(base + "/design/app.webmanifest")).json();
   assert.equal(manifest.name, "سقز فود");
   assert.equal(manifest.short_name, "سقز فود");
@@ -226,6 +232,30 @@ try {
       })
     ).error,
   );
+  const lookup = { token, shop: id, pin };
+  await post("reverseAddress", { ...lookup, token: "" }, 400);
+  await post("reverseAddress", { ...lookup, pin: outside }, 400);
+  assert.ok((await post("reverseAddress", lookup)).message);
+  const service = "service." + randomUUID();
+  const configured = await post("saveSettings", { ...reply, key, newReverseKey: service });
+  assert.ok(configured.hasReverseKey && !JSON.stringify(configured).includes(service));
+  assert.ok((await post("saveSettings", { ...reply, key })).hasReverseKey);
+  assert.ok(!JSON.stringify(await post("history", { key })).includes(service));
+  assert.ok(!(await (await real(base)).text()).includes(service));
+  const previousFetch = global.fetch;
+  try {
+    global.fetch = async (url, opts) => {
+      assert.equal(url, "https://api.neshan.org/v5/reverse?lat=36.249&lng=46.273");
+      assert.equal(opts.headers["Api-Key"], service);
+      return Response.json({ formatted_address: "سقز، خیابان نمونه" });
+    };
+    assert.deepEqual(await post("reverseAddress", lookup), { address: "سقز، خیابان نمونه" });
+    global.fetch = async () => new Response("", {status: 429});
+    assert.ok((await post("reverseAddress", lookup)).message);
+  } finally {
+    global.fetch = previousFetch;
+  }
+  assert.equal((await post("saveSettings", { ...reply, key, removeReverseKey: true })).hasReverseKey, false);
   const card = await post("buy", { ...order, pin, total: 120, payment: "pos" });
   assert.equal((await post("track", card)).payment, "pos");
   await post("saveSettings", { ...reply, key, pos: false });
@@ -399,6 +429,7 @@ try {
     invite: 100,
     birthday: 0,
   });
+  await post("clubSave", { token, birth: "2023-02-29" }, 400);
   const referral = (await post("club", { token })).code;
   await post("clubSave", { token: other, ref: referral });
   await post("couponSave", {
@@ -550,6 +581,23 @@ try {
   assert.equal(snapshot.extraTotal, 10);
   assert.equal(snapshot.extras[0].price, 5);
   assert.equal(snapshot.note, withExtras.note);
+  const variants = [
+    { name: "پیتزا", size: "کوچک", price: 100 },
+    { name: "پیتزا", size: "بزرگ", combo: "با نوشابه", price: 200 },
+    { name: "برگر", price: 80, sold: true },
+  ];
+  const pizza = { ...shop, token, storeType: "فست‌فود", category: "پیتزا", items: variants };
+  await post("shop", { ...pizza, storeType: "invalid" }, 400);
+  await post("shop", { ...pizza, items: [...variants, variants[0]] }, 400);
+  await post("shop", pizza);
+  const fast = (await post("menu")).find(x => x.id === shop.id);
+  assert.equal(fast.storeType, pizza.storeType);
+  assert.equal(fast.items[1].name, "پیتزا • بزرگ • با نوشابه");
+  const combo = { ...order, pin, qty: [0,1,0], selectedNames: [fast.items[1].name], total: 220 };
+  await post("estimate", { ...combo, selectedNames: ["پیتزا"] }, 400);
+  await post("estimate", { ...combo, qty: [0,0,1], selectedNames: ["برگر"] }, 400);
+  assert.equal((await post("estimate", combo)).total, combo.total);
+  await post("buy", combo);
   await post("logout", { token });
   await post("me", { token }, 400);
   async function backup(action, headers = {}, body, status = 200) {
