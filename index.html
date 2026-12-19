@@ -174,7 +174,6 @@
   <link rel="stylesheet" href="/design/theme.css" />
   <aside id="network" role="status" hidden></aside>
   <header>
-    <button id="installApp" hidden>نصب سقز فود</button>
     <strong data-logo="/design/saqqez-logo.png" id="brand" onclick="home()">سقز فود</strong
     ><select
       aria-label="شهر"
@@ -184,7 +183,7 @@
         home();
       "
     ></select
-    ><button aria-label="تغییر پوسته" onclick="toggleTheme()">◐</button>
+    ><button id="theme-toggle" aria-label="تغییر پوسته" onclick="toggleTheme()">◐</button>
     <button class="desktop" onclick="home()">سفارش غذا</button><button class="desktop" onclick="focusTracking()">پیگیری سفارش</button
     ><button class="desktop" onclick="admin()">مدیریت</button
     ><button id="notify" hidden onclick="inbox()">اعلان‌ها</button
@@ -236,6 +235,8 @@
     async function api(path, body = {}) {
       const readOnly = [
         "vendor",
+        "quote",
+        "reverseAddress",
         "admin",
         "menu",
         "track",
@@ -654,7 +655,7 @@
         '</details>' + menuChoices(s.items) +
         '</section><form onsubmit="event.preventDefault();buy(this)"><h2>تکمیل سفارش</h2><input readonly value="' +
         (me?.phone || "") +
-        '" id="phone"  placeholder="موبایل مثل 09123456789" pattern="09[0-9]{9}"><input required maxlength="400" id="address" list="addresses"  placeholder="نشانی کامل در ' +
+        '" id="phone"  placeholder="موبایل مثل 09123456789" pattern="09[0-9]{9}"><label for="address">نشانی تحویل</label><input maxlength="400" aria-required="true" aria-describedby="addressStatus" id="address" list="addresses" placeholder="نشانی کامل در ' +
         esc(s.city) +
         '"><datalist id="addresses">' +
         [
@@ -665,7 +666,7 @@
         ]
           .map((a) => '<option value="' + esc(a) + '">')
           .join("") +
-        '</datalist><small id="addressStatus" role="status"></small><p>ارسال با ' +
+        '</datalist><small id="addressStatus" role="status">برای تکمیل نشانی، مقصد را روی نقشه انتخاب کنید.</small><button type="button" id="retryAddress" hidden>دریافت دوباره نشانی</button><p>ارسال با ' +
         courierName(s.courier) +
         '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><b id="fare"></b><label>روش پرداخت<select id="payment"><option value="cash">نقدی در محل</option>' +
         (options.online
@@ -762,6 +763,7 @@
       map.on("click", (e) => pick(e.latlng));
       return {
         draw,
+        resize() { map.invalidateSize(); },
         follow(pos) {
           if (mark) mark.remove();
           if (pos) {
@@ -798,22 +800,31 @@
         money(total()) +
         " تومان ↓";
 
-      el("pay").disabled = fee === null || !q.some(Boolean);
+      const pendingAddress = el("address").getAttribute("aria-busy") === "true";
+      if (el("pay").dataset.sending) return;
+      el("pay").disabled = pendingAddress || fee === null || !q.some(Boolean);
       el("pay").textContent = !q.some(Boolean)
         ? "سبد خالی"
         : fee === null
           ? "مقصد معتبر انتخاب کنید"
-          : "ثبت سفارش • " + money(total());
+          : pendingAddress ? "در حال دریافت نشانی…" : "ثبت سفارش • " + money(total());
     }
     function checkoutMap() {
       pin = null;
       requestId++;
       const box = el("destination");
-      const address = el("address"), status = el("addressStatus");
+      const address = el("address"), status = el("addressStatus"), retry = el("retryAddress");
       let autoAddress = "", edited = false, lookup;
+      function addressState(message, loading = false, canRetry = false) {
+        address.setAttribute("aria-busy", String(loading));
+        status.textContent = message;
+        retry.hidden = !canRetry;
+      }
       address.oninput = () => {
         edited = true;
-        status.textContent = "";
+        address.removeAttribute("aria-invalid");
+        addressState("", false, !!pin && fee !== null && !address.value.trim());
+        updateBill(true);
       };
       async function fillAddress(id, destination) {
         const current = () => !edited && id === requestId && box === el("destination");
@@ -821,16 +832,31 @@
         try {
           const result = await api("reverseAddress", { shop: s.id, pin: destination });
           if (!current()) return;
-          if (!result.address) {
-            status.textContent = result.message;
-            return;
+          if (!result.address?.trim()) {
+            addressState(result.message || "نشانی پیدا نشد. نقطه را تغییر دهید.", false, true);
+          } else {
+            address.value = autoAddress = result.address.trim();
+            address.removeAttribute("aria-invalid");
+            addressState("نشانی از نقشه دریافت شد. در صورت نیاز پلاک و واحد را اضافه کنید.");
           }
-          address.value = autoAddress = result.address;
-          status.textContent = "نشانی از نقشه ثبت شد. پلاک و واحد را اضافه کنید.";
         } catch {
-          if (current()) status.textContent = "دریافت نشانی ممکن نشد. نشانی را بنویسید.";
+          if (!current()) return;
+          addressState("دریافت نشانی ممکن نشد. دوباره تلاش کنید یا نشانی را بنویسید.", false, true);
         }
+        updateBill(true);
       }
+      function lookupAddress(id, destination) {
+        if (!token) return addressState("برای دریافت خودکار نشانی ابتدا وارد حساب شوید.");
+        addressState("در حال دریافت نشانی از نشان…", true);
+        lookup = setTimeout(() => fillAddress(id, destination), 300);
+      }
+      retry.onclick = () => {
+        if (!pin || fee === null) return;
+        clearTimeout(lookup);
+        edited = false;
+        lookupAddress(++requestId, pin);
+        updateBill(true);
+      };
       fee = s.zones?.length ? null : s.delivery;
       el("fare").textContent =
         fee === null
@@ -844,7 +870,7 @@
         if (address.value === autoAddress) address.value = "";
         autoAddress = "";
         edited = false;
-        status.textContent = "";
+        addressState("");
         fee = null;
         updateBill();
         el("fare").textContent = "محاسبه کرایه…";
@@ -852,28 +878,22 @@
           const result = await api("quote", { shop: s.id, pin });
           if (id !== requestId || box !== el("destination")) return;
           fee = result.fee ?? null;
-          if (fee !== null && !edited) {
-            if (token) {
-              status.textContent = "در حال دریافت نشانی از نشان…";
-              lookup = setTimeout(() => fillAddress(id, p), 350);
-            } else status.textContent = "برای دریافت خودکار نشانی ابتدا وارد حساب شوید.";
-          }
+          if (fee !== null && !edited) lookupAddress(id, p);
           el("fare").textContent = result.outside
             ? "مقصد خارج از محدوده ارسال است"
             : (result.zone || "ارسال") + " • " + money(fee) + " تومان";
           updateBill();
-        } catch (e) {
-          if (box === el("destination"))
-            el("fare").textContent =
-              "خطا در محاسبه، مقصد را دوباره انتخاب کنید";
+        } catch {
+          if (id === requestId && box === el("destination"))
+            el("fare").textContent = "خطا در محاسبه، مقصد را دوباره انتخاب کنید";
         }
       });
       el("locate").onclick = picker.locate;
     }
     function editZones(f, x) {
       zoneDraft = [...(x.zones || [])];
-      f.querySelector("button.on").insertAdjacentHTML(
-        "beforebegin",
+      el("shop-shipping").insertAdjacentHTML(
+        "beforeend",
         '<section><h3>محدوده‌های ارسال فروشگاه</h3>مرکز محله را روی نقشه بزنید. بدون محدوده، کرایه ثابت اعمال می‌شود. در هم‌پوشانی، کرایه کمتر محاسبه می‌شود.<div class="geo" id="areas"></div><small id="center">مرکز انتخاب نشده</small><input id="district" maxlength="60" placeholder="نام محله"><label>شعاع به متر<input id="radius" type="number" value="1000"></label><label>کرایه به تومان<input id="cost" type="number" value="0"></label><button type="button" id="addZone">افزودن محدوده</button><div id="zoneList"></div></section>',
       );
       let center;
@@ -881,6 +901,7 @@
         center = p;
         el("center").textContent = p.lat.toFixed(5) + " , " + p.lng.toFixed(5);
       });
+      el("shop-shipping").ontoggle = () => map.resize?.();
       function render() {
         map.draw();
         el("zoneList").innerHTML = zoneDraft
@@ -945,8 +966,17 @@
     }
     async function buy(form) {
       if (!token) return account();
-      const btn = el("pay");
+      const btn = el("pay"), address = el("address");
+      if (btn.disabled || fee === null || address.getAttribute("aria-busy") === "true") return;
+      if (!address.value.trim()) {
+        address.setAttribute("aria-invalid", "true");
+        if (el("retryAddress").hidden)
+          el("addressStatus").textContent = "مقصد را روی نقشه انتخاب کنید یا نشانی کامل را بنویسید.";
+        address.focus();
+        return;
+      }
       btn.disabled = true;
+      btn.dataset.sending = "true";
       try {
         const o = await api("buy", {
           shop: s.id,
@@ -963,7 +993,7 @@
           payment: el("payment").value,
           total: total(),
           phone: el("phone").value,
-          address: el("address").value,
+          address: address.value.trim(),
         });
         if (o.redirect) {
           location.assign(o.redirect);
@@ -974,6 +1004,7 @@
           o.id +
           '</p><button onclick="account()">پیگیری زنده سفارش</button><button onclick="home()">بازگشت</button></section>';
       } finally {
+        delete btn.dataset.sending;
         if (btn === el("pay")) updateBill();
       }
     }
@@ -1469,15 +1500,12 @@
         rate: 0,
       };
       el("panel").innerHTML =
-        '<form id="shop">' +
+        '<form id="shop"><details class="shop-group" id="shop-info" open><summary>مشخصات فروشگاه</summary>' +
         [
           ["name", "نام"],
           ["category", "دسته‌بندی تکمیلی (اختیاری)"],
           ["minutes", "زمان آماده‌سازی به دقیقه"],
           ["image", "لینک تصویر https"],
-          ["delivery", "ارسال"],
-          ["rate", "درصد پس از ماه اول"],
-          ["fee", "اشتراک ماهانه"],
         ]
           .map(
             ([k, t]) =>
@@ -1494,30 +1522,36 @@
               "></label>",
           )
           .join("") +
-        '<select name="mode"><option value="percent">درصدی</option><option value="fixed" ' +
-        (x.mode === "fixed" ? "selected" : "") +
-        '>ثابت از ماه اول</option></select><section id="menu-editor"><h3>منوی فروشگاه</h3>' +
+        '</details><details id="shop-hours" class="shop-group"><summary>روزها و ساعت کاری</summary></details>' +
+        billingEditor(x) +
+        '<details class="shop-group" id="shop-offer"><summary>تخفیف منو</summary></details>' +
+        '<details class="shop-group" id="shop-menu" ' + (x.items.length ? "" : "open") +
+        '><summary>منو و افزودنی‌ها</summary><section id="menu-editor"><h3>منوی فروشگاه</h3>' +
         '<small>برای یک غذا با چند قیمت، «سایز یا ترکیب جدید» را بزنید و قیمت نهایی هر گزینه را وارد کنید.</small>' +
         '<div id="menu-rows"></div><button type="button" onclick="addMenuRow()">＋ غذای جدید</button>' +
-        '<details><summary>ورود گروهی منو</summary><small>هر خط نام|قیمت|تصویر|ناموجود|سایز|ترکیب</small><textarea id="bulk-menu" placeholder="پیتزا|250000||0|بزرگ|با نوشابه"></textarea><button type="button" onclick="importMenu()">افزودن به منو</button></details></section>' +
+        '<details><summary>ورود گروهی منو</summary><small>هر خط نام|قیمت|تصویر|ناموجود|سایز|ترکیب</small><textarea id="bulk-menu" placeholder="پیتزا|250000||0|بزرگ|با نوشابه"></textarea><button type="button" onclick="importMenu()">افزودن به منو</button></details></section></details>' +
+        '<details class="shop-group" id="shop-shipping"><summary>ارسال و محدوده‌ها</summary>' +
+        '<label>کرایه ثابت (تومان)<input name="delivery" type="number" min="0" required value="' + x.delivery + '"></label></details>' +
         '<label><input style="width:auto" type=checkbox name=open ' +
         (x.open ? "checked" : "") +
-        '> فعال</label><button class="on">ذخیره</button></form>';
+        '> پذیرش سفارش طبق ساعت کاری</label><button class="on">ذخیره</button></form>';
       const f = el("shop");
       extraShop(f, x);
       f.elements.namedItem("name").parentElement.insertAdjacentHTML("afterend", typeSelector(x));
       for (const item of x.items.length ? x.items : [{}]) addMenuRow(item);
       editExtras(f, x);
-      f.insertAdjacentHTML(
-        "afterbegin",
+      el("shop-shipping").insertAdjacentHTML(
+        "beforeend",
         '<label>مسئول ارسال <select name="courier"><option value="restaurant">پیک خود فروشگاه</option><option value="platform">پیک سقز فود</option></select></label><small>پیک سقز فود را فقط با هماهنگی قبلی انتخاب کنید. اعزام دستی است.</small>',
       );
       f.elements.courier.value = x.courier ?? "restaurant";
       editZones(f, x);
       f.elements.image.required = false;
-      if (vendor)
-        for (const k of ["mode", "rate", "fee"]) f.elements[k].disabled = true;
-      const expiry = x.expires ? new Date(x.expires) : null;
+      setupBilling(f);
+      f.addEventListener("invalid", event => {
+        for (let node = event.target; node !== f; node = node.parentElement)
+          if (node.tagName === "DETAILS") node.open = true;
+      }, true);
       f.insertAdjacentHTML(
         "afterbegin",
         "<p>مالک " +
@@ -1529,16 +1563,7 @@
             ? ""
             : '<label><input type=checkbox style="width:auto" name=approved ' +
               (x.approved !== false ? "checked" : "") +
-              ">تأیید مدیر</label>") +
-          (expiry
-            ? "<p>پایان اشتراک " +
-              iran.when(expiry) +
-              (expiry - Date.now() < 259200000 ? " • نیاز به تمدید" : "") +
-              "</p>" +
-              (!vendor
-                ? '<button type=button onclick="renew()">تمدید ۳۰ روزه</button>'
-                : "")
-            : ""),
+              ">تأیید مدیر</label>"),
       );
       window.renew = async () => {
         await api("renew", { key, id: x.id });
@@ -1547,7 +1572,12 @@
       el("shop").onsubmit = async (e) => {
         e.preventDefault();
         let b = Object.fromEntries(new FormData(e.target));
-        if (!!b.start !== !!b.end) return alert("هر دو ساعت باز و بسته شدن را مشخص یا پاک کنید.");
+        const week = readWeek(e.target);
+        if (!week) return;
+        if (!!b.start !== !!b.end) {
+          el("shop-hours").open = true;
+          return alert("هر دو ساعت باز و بسته شدن را مشخص یا پاک کنید.");
+        }
         if (+b.discount > 0 && !b.until) return alert("تاریخ و ساعت پایان تخفیف را انتخاب کنید.");
         await api("shop", {
           ...b,
@@ -1556,14 +1586,15 @@
           approved: !!b.approved,
           id: x.id,
           open: !!b.open,
-          rate: +b.rate,
-          fee: +b.fee,
+          rate: Number(b.rate || 0),
+          fee: Number(b.fee || 0),
           delivery: +b.delivery,
           discount: +b.discount,
           until: Number(b.until),
           location: f.storePoint,
           zones: zoneDraft,
           extras: readExtras(),
+          week,
           items: readMenu(),
         });
         admin(vendor);

@@ -1,24 +1,12 @@
 const banner = el("network");
 let retryLanding = false,
-  busy = false,
-  promptInstall;
+  busy = false;
 function connectionError() {
   retryLanding = true;
   banner.hidden = false;
   banner.textContent =
     "اتصال برقرار نشد. تلاش دوباره به‌صورت خودکار انجام می‌شود.";
 }
-window.addEventListener("beforeinstallprompt", (event) => {
-  event.preventDefault();
-  promptInstall = event;
-  el("installApp").hidden = false;
-});
-el("installApp").onclick = async () => {
-  const event = promptInstall;
-  promptInstall = null;
-  el("installApp").hidden = true;
-  await event?.prompt();
-};
 if (!isDemo && "serviceWorker" in navigator)
   navigator.serviceWorker
     .register("/sw.js", { updateViaCache: "none" })

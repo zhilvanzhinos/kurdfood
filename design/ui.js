@@ -274,7 +274,7 @@ function show() {
           (sort === "near"
             ? " · فاصله مستقیم " + distance(x).toFixed(1) + " کیلومتر"
             : "") +
-          '</small>' +
+          '</small>' + scheduleDetails(x) +
           (now ? '<div class="available-food">' + esc(x.items.filter(i => !i.sold)
             .sort((a,b) => Number(normalizeFood(b.name).includes(t)) - Number(normalizeFood(a.name).includes(t)))
             .slice(0, 3).map(i => i.name).join("، ")) + '</div>' : "") +
@@ -291,7 +291,7 @@ function show() {
           ' onclick="menu(' +
           shops.indexOf(x) +
           ')">' +
-          (x.open ? "مشاهده منو" : iran.digits(esc(x.start || "بسته"))) +
+          (x.open ? "مشاهده منو" : "بسته") +
           "</button></div></article>",
       )
       .join("") || (now || t || sort || category
@@ -457,7 +457,8 @@ function uploader(f, title, done) {
   label.innerHTML =
     title +
     '<input type="file" accept="image/jpeg,image/png,image/webp"><small></small>';
-  (f.querySelector("button.on") || f.querySelector("details span")).before(label);
+  if (f.id === "shop") el("shop-info").append(label);
+  else (f.querySelector("button.on") || f.querySelector("details span")).before(label);
   label.querySelector("input").onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -480,10 +481,93 @@ function uploader(f, title, done) {
     }
   };
 }
+const weekDays = ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه"];
+function billingEditor(shop) {
+  const expiry = shop.expires ? new Date(shop.expires) : null;
+  return `<details class="shop-group" id="billing" open><summary>نوع همکاری و تسویه</summary>
+    <div class="pair">
+      <label>نوع همکاری<select name="mode">
+        <option value="percent">درصدی</option>
+        <option value="fixed" ${shop.mode === "fixed" ? "selected" : ""}>اشتراکی</option>
+      </select></label>
+      <label>درصد پس از ماه اول<select name="rate">
+        ${Array.from({ length: 101 }, (_, n) =>
+          `<option value="${n}" ${n === shop.rate ? "selected" : ""}>${iran.digits(n)}٪</option>`).join("")}
+      </select></label>
+      <label>اشتراک ماهانه (تومان)<input name="fee" type="number" min="0" max="1000000000" required value="${shop.fee ?? 0}"></label>
+    </div>
+    <div id="subscription-info">اشتراک از ماه اول محاسبه می‌شود.
+      ${expiry ? `<p>پایان اشتراک ${iran.when(expiry)}${expiry - Date.now() < 259200000 ? " • نیاز به تمدید" : ""}</p>
+        ${vendor ? "" : '<button type="button" onclick="renew()">تمدید ۳۰ روزه</button>'}` : ""}
+    </div></details>`;
+}
+function setupBilling(form) {
+  const { mode, rate, fee } = form.elements;
+  mode.disabled = vendor;
+  mode.onchange = () => {
+    const fixed = mode.value === "fixed";
+    rate.parentElement.hidden = fixed;
+    rate.disabled = vendor || fixed;
+    fee.parentElement.hidden = !fixed;
+    fee.disabled = vendor || !fixed;
+    el("subscription-info").hidden = !fixed;
+  };
+  mode.onchange();
+}
+function weeklyEditor(shop) {
+  return `<fieldset class="week-editor"><legend>همهٔ ساعت‌ها به وقت ایران هستند</legend>
+    <div class="pair">
+      ${iran.field("start", "شروع معمول", "clock", shop.start)}
+      ${iran.field("end", "پایان معمول", "clock", shop.end)}
+    </div>
+    <small>اگر هر دو ساعت خالی یا یکسان باشند، ساعت معمول شبانه‌روزی است. ساعت پایان زودتر از شروع، یعنی ادامه تا روز بعد. روز تعطیل از نیمه‌شب بسته است.</small>
+    ${weekDays.map((name,i) => {
+      const day = shop.week?.[i];
+      const mode = day?.start ? "custom" : day || "usual";
+      return `<div class="week-row">
+        <label>${name}<select aria-label="وضعیت ${name}" onchange="this.parentElement.nextElementSibling.hidden = this.value !== 'custom'">
+          ${[["usual","ساعت معمول"],["custom","ساعت ویژه"],["closed","تعطیل"],["all","شبانه‌روزی"]].map(([value,label]) =>
+            `<option value="${value}" ${value === mode ? "selected" : ""}>${label}</option>`).join("")}
+        </select></label>
+        <div class="week-times" ${mode === "custom" ? "" : "hidden"}>
+          ${iran.field("from"+i, "شروع", "clock", day?.start || shop.start, true)}
+          ${iran.field("to"+i, "پایان", "clock", day?.end || shop.end, true)}
+        </div></div>`;
+    }).join("")}</fieldset>`;
+}
+function readWeek(form) {
+  const week = [];
+  for (const [i,row] of Array.from(form.querySelectorAll(".week-row")).entries()) {
+    const mode = row.querySelector("select").value;
+    if (mode === "custom") {
+      const [start,end] = Array.from(row.querySelectorAll("input"), el => el.value);
+      if (!start || !end || start === end) {
+        el("shop-hours").open = true;
+        alert("برای " + weekDays[i] + " دو ساعت متفاوت انتخاب کنید یا وضعیت را روی شبانه‌روزی بگذارید.");
+        row.querySelector("button").focus();
+        return null;
+      }
+      week.push({start,end});
+    } else week.push(mode === "usual" ? null : mode);
+  }
+  return week;
+}
+function scheduleDetails(shop) {
+  if (!shop.schedule) return "";
+  const labels = shop.schedule.map(slots => {
+    if (!slots.length) return "تعطیل";
+    if (slots.length === 1 && slots[0][0] === "00:00" && slots[0][1] === "24:00") return "شبانه‌روزی";
+    return slots.map(([a,b]) => iran.digits(esc(a) + " تا " + esc(b))).join("، ");
+  });
+  return `<details class="week-view"><summary>امروز، ${weekDays[shop.today]} • ${labels[shop.today]}</summary>
+    <small>ساعت کاری به وقت ایران</small>
+    ${labels.map((time,i) => `<div class="row" ${i === shop.today ? 'aria-current="date"' : ""}><span>${weekDays[i]}</span><span>${time}</span></div>`).join("")}
+  </details>`;
+}
 function extraShop(f, x) {
-  f.insertAdjacentHTML(
-    "afterbegin",
-    '<h2>مشخصات فروشگاه</h2><label>شهر<select name="city">' +
+  el("shop-info").querySelector("summary").insertAdjacentHTML(
+    "afterend",
+    '<label>شهر<select name="city">' +
       siteInfo.cities
         .map(
           (c) =>
@@ -494,9 +578,11 @@ function extraShop(f, x) {
             "</option>",
         )
         .join("") +
-      '</select></label><button type="button" id="storePin">ثبت موقعیت فعلی فروشگاه</button><small id="pinStatus"></small><div class="pair">' +
-      iran.field("start", "باز شدن به وقت ایران", "clock", x.start) +
-      iran.field("end", "بسته شدن به وقت ایران", "clock", x.end) +
+      '</select></label><button type="button" id="storePin">ثبت موقعیت فعلی فروشگاه</button><small id="pinStatus"></small>',
+  );
+  el("shop-hours").insertAdjacentHTML("beforeend", weeklyEditor(x));
+  el("shop-offer").insertAdjacentHTML("beforeend",
+      '<div class="pair">' +
       '<label>درصد تخفیف کل منو<input type="number" min="0" max="90" name="discount" value="' +
       (x.discount || 0) +
       '"></label>' +

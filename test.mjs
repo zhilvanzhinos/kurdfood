@@ -25,7 +25,7 @@ global.fetch = async (url, opt) => {
 };
 const backupFolder = mkdtempSync(tmpdir() + "/backup-test-");
 process.env.BACKUP_DIR = backupFolder;
-const { server } = await import("./server.mjs");
+const { server, workingHours } = await import("./server.mjs");
 if (!server.listening) await once(server, "listening");
 async function post(path, b = {}, status = 200) {
   const r = await real("http://127.0.0.1:31877/" + path, {
@@ -61,6 +61,25 @@ try {
   assert.equal(iran.when("2027-03-20T20:35:00Z"), "یکشنبه، ۱ فروردین ۱۴۰۶ • ۰۰:۰۵");
   assert.match(iran.when("2025-03-20T20:29:00Z"), /۳۰ اسفند ۱۴۰۳ • ۲۳:۵۹/);
   assert.match(iran.when("2025-03-20T20:30:00Z"), /۱ فروردین ۱۴۰۴ • ۰۰:۰۰/);
+  const shopWeek = { open: true, start: "09:00", end: "18:00",
+    week: [null, null, null, null, null, {start:"20:00", end:"02:00"}, "closed"] };
+  const atTehran = iso => workingHours(shopWeek, new Date(iso + "+03:30"), true);
+  assert.equal(atTehran("2025-03-20T19:59").open, false);
+  assert.equal(atTehran("2025-03-20T20:00").open, true);
+  assert.equal(atTehran("2025-03-21T00:00").today, 6);
+  assert.equal(atTehran("2025-03-21T00:00").open, false);
+  assert.deepEqual(atTehran("2025-03-21T12:00").schedule[6], []);
+  shopWeek.week[6] = { start: "22:00", end: "01:00" };
+  assert.equal(atTehran("2025-03-21T01:59").open, true);
+  assert.equal(atTehran("2025-03-21T02:00").open, false);
+  assert.equal(atTehran("2025-03-22T00:59").open, true);
+  assert.equal(atTehran("2025-03-22T01:00").open, false);
+  assert.equal(atTehran("2025-03-22T09:00").open, true);
+  assert.equal(atTehran("2025-03-22T18:00").open, false);
+  shopWeek.week[0] = "all";
+  assert.equal(atTehran("2025-03-22T22:00").open, true);
+  shopWeek.open = false;
+  assert.equal(atTehran("2025-03-22T22:00").open, false);
   const manifest = await (await real(base + "/design/app.webmanifest")).json();
   assert.equal(manifest.name, "سقز فود");
   assert.equal(manifest.short_name, "سقز فود");
@@ -127,6 +146,17 @@ try {
   const { orderRevision: since } = await post("vendor", { token });
   assert.deepEqual(await post("vendor", { token, since }), { unchanged: true });
   await post("vendor", { token: other, since }, 400);
+  const closedWeek = Array(7).fill("closed");
+  await post("shop", { ...shop, key, week: [null] }, 400);
+  await post("shop", { ...shop, key, week: Array(7).fill({start:"25:00",end:"10:00"}) }, 400);
+  await post("shop", { ...shop, key, week: closedWeek, mode:"fixed", rate:undefined });
+  assert.equal((await post("vendor", { token })).shops[0].rate, 0);
+  await post("shop", { ...shop, key, fee:undefined });
+  assert.deepEqual((await post("vendor", { token })).shops[0].week, closedWeek);
+  assert.equal((await post("vendor", { token })).shops[0].fee, 0);
+  assert.equal((await post("menu"))[0].open, false);
+  await post("buy", order, 400);
+  await post("shop", { ...shop, key, week: Array(7).fill(null) });
   const o = await post("buy", order);
   assert.equal((await post("vendor", { token, since })).orders[0].id, o.id);
   await post("status", { ...o, status: "تأیید", token: other }, 403);
@@ -280,6 +310,12 @@ try {
     };
     assert.deepEqual(await post("reverseAddress", lookup), { address: "سقز، خیابان نمونه" });
     assert.equal((await demo("reverseAddress", demoOrder)).address, "سقز، خیابان نمونه");
+    global.fetch = async () => Response.json({status:"OK",city:"سقز",neighbourhood:"محله",route_name:"خیابان نمونه"});
+    assert.equal((await demo("reverseAddress", demoOrder)).address, "سقز، محله، خیابان نمونه");
+    global.fetch = async () => Response.json({city:"سقز"});
+    assert.ok(!(await post("reverseAddress", lookup)).address);
+    global.fetch = async () => new Response("", {status: 403});
+    assert.match((await post("reverseAddress", lookup)).message, /دسترسی/);
     global.fetch = async () => new Response("", {status: 429});
     assert.ok((await post("reverseAddress", lookup)).message);
   } finally {

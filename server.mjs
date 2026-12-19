@@ -180,12 +180,12 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.9.7";
+const version = "0.9.8";
 save(
   "release",
   {
     id: version,
-    notes: "دموی سفارش با به‌روزرسانی خودکار و اطلاعات مستقل",
+    notes: "اصلاح تکمیل نشانی از نقشه، ساعت کاری هفتگی و انتخاب نوع همکاری",
   },
   "system",
 );
@@ -236,9 +236,19 @@ async function reverseAddress(pin, user) {
       redirect: "error",
       signal: AbortSignal.timeout(6000),
     });
+    if ([401, 403].includes(response.status))
+      return { message: "دسترسی سرویس نشانی نشان تأیید نشد. نشانی را بنویسید یا به پشتیبانی اطلاع دهید." };
+    if (response.status === 429)
+      return { message: "سرویس نشانی به سقف درخواست رسیده است. کمی بعد دوباره امتحان کنید." };
     if (!response.ok) return fallback;
-    const { formatted_address } = await response.json();
-    return { address: str(formatted_address, 400) };
+    const data = await response.json();
+    if (typeof data.formatted_address === "string" && data.formatted_address.trim())
+      return { address: str(data.formatted_address, 400) };
+    const text = value => typeof value === "string" ? value.trim() : "";
+    const street = text(data.route_name) || text(data.route);
+    if (!street || data.status && data.status !== "OK") return fallback;
+    const parts = [data.city, data.neighbourhood || data.neighborhood, street].map(text).filter(Boolean);
+    return { address: str([...new Set(parts)].join("، "), 400) };
   } catch {
     return fallback;
   }
@@ -271,17 +281,49 @@ function listed(s) {
     (s.mode !== "fixed" || !s.expires || Date.parse(s.expires) > Date.now())
   );
 }
-function active(s) {
-  if (!listed(s) || !s.open) return false;
-  if (!s.start || !s.end || s.start === s.end) return true;
-  const now = new Date().toLocaleTimeString("en-GB", {
-    timeZone: "Asia/Tehran",
-    hour: "2-digit",
-    minute: "2-digit",
+const tehranClock = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Tehran", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+function validateWeek(week) {
+  check(Array.isArray(week) && week.length === 7);
+  return week.map(day => {
+    if (day === null || day === "closed" || day === "all") return day;
+    const start = hours(day?.start), end = hours(day?.end);
+    check(start && end && start !== end);
+    return { start, end };
   });
-  return s.start < s.end
-    ? now >= s.start && now < s.end
-    : now >= s.start || now < s.end;
+}
+// Saturday is index 0. A closed day also cancels the tail of the previous shift.
+export function workingHours(shop, date = new Date(), includeWeek = false) {
+  const {weekday, hour, minute} = Object.fromEntries(
+    tehranClock.formatToParts(date).map(p => [p.type, p.value]),
+  );
+  const today = ["Sat","Sun","Mon","Tue","Wed","Thu","Fri"].indexOf(weekday);
+  const time = hour + ":" + minute;
+  const shift = i => shop.week?.[i] ?? shop;
+  function intervals(i) {
+    const day = shift(i);
+    if (day === "closed") return [];
+    if (day === "all" || !day.start || day.start === day.end) return [["00:00","24:00"]];
+    const end = day.end < day.start ? "24:00" : day.end;
+    const prev = shift((i + 6) % 7);
+    if (prev.start > prev.end && prev.end > "00:00") {
+      if (prev.end >= day.start) return [["00:00", prev.end > end ? prev.end : end]];
+      return [["00:00", prev.end], [day.start, end]];
+    }
+    return [[day.start, end]];
+  }
+  const slots = intervals(today);
+  return {
+    today,
+    open: !!shop.open && slots.some(([start,end]) => start <= time && time < end),
+    start: slots[0]?.[0] || "",
+    end: slots.at(-1)?.[1] || "",
+    schedule: includeWeek ? Array.from({length:7}, (_, i) => intervals(i)) : undefined,
+  };
+}
+function active(s) {
+  return !!(listed(s) && s.open && workingHours(s).open);
 }
 const storeTypes = ["رستوران", "فست‌فود", "پیتزا", "کافه", "شیرینی و کیک", "بستنی و آبمیوه", "غذای خانگی", "ساندویچ", "نانوایی و صبحانه"];
 function storeType(value, category) {
@@ -1398,9 +1440,7 @@ function api(path, b, ip) {
         category: s.category,
         image: s.image,
         city: s.city || "سقز",
-        open: active(s),
-        start: s.start,
-        end: s.end,
+        ...workingHours(s, new Date(), true),
         location: s.location,
         discount: s.until > Date.now() ? s.discount : 0,
         until: s.until,
@@ -1925,6 +1965,7 @@ function api(path, b, ip) {
         owner: old?.owner || "",
         approved,
         city,
+        week: b.week === undefined ? old?.week : validateWeek(b.week),
         start: hours(b.start),
         end: hours(b.end),
         discount: amount(b.discount ?? 0, 90),
@@ -1945,8 +1986,8 @@ function api(path, b, ip) {
         courier,
         zones: zones(b.zones ?? old?.zones ?? []),
         mode: b.mode,
-        rate: amount(b.rate, 100),
-        fee: amount(b.fee),
+        rate: b.mode === "percent" ? amount(b.rate, 100) : 0,
+        fee: b.mode === "fixed" ? amount(b.fee) : 0,
         freeUntil: old?.freeUntil || (approved ? d.toISOString() : null),
         extras: shopExtras(b.extras, old?.extras),
         items: menuItems(b.items),
