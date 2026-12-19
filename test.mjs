@@ -194,7 +194,10 @@ try {
   await post("shop", { ...shop, token, courier: "platform" });
   assert.equal((await post("menu"))[0].courier, "platform");
   await post("buy", { ...order, pin, total: 120, courier: "restaurant" }, 400);
+  const addressDetails = "ساختمان باران، پلاک ۱۲، واحد ۴";
+  await post("buy", { ...order, pin, total: 120, courier: "platform", addressDetails: "x".repeat(301) }, 400);
   const delivery = await post("buy", {
+    addressDetails: " " + addressDetails + " ",
     ...order,
     pin,
     total: 120,
@@ -204,6 +207,7 @@ try {
   assert.equal((await post("track", delivery)).courier, "platform");
   assert.equal((await post("track", o)).courier, "restaurant");
 
+  assert.equal((await post("track", delivery)).addressDetails, undefined);
   const driver = "09120000002",
     rider = await login(driver);
   const job = { ...delivery, token: rider };
@@ -216,6 +220,7 @@ try {
   assert.equal((await post("driver", { token: rider })).orders.length, 1);
   await post("status", { ...delivery, token, status: "ارسال" }, 400);
   await post("start", { ...delivery, token: other }, 400);
+  assert.equal((await post("driver", { token: rider })).orders[0].addressDetails, addressDetails);
   await post("start", job);
   await post("position", { ...job, pin });
   await post("live", { ...delivery, token: other }, 400);
@@ -231,7 +236,7 @@ try {
   await post("settle", payout);
   await post("settle", payout, 400);
   const done = (await post("driver", { token: rider })).orders[0];
-  assert.ok(done.paid && done.fee === 20 && !done.address);
+  assert.ok(done.paid && done.fee === 20 && !done.address && !done.addressDetails);
   await post("settings", { token }, 403);
   await post("saveSettings", { token }, 403);
   await post("checkNeshan", {token}, 403);

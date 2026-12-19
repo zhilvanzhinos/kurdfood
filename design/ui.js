@@ -705,6 +705,12 @@ function bill() {
     line("قابل پرداخت", fee === null ? "—" : money(total()) + " تومان") +
     "</b>";
 }
+function deliveryAddress(o) {
+  return esc(o.address) + (o.addressDetails
+    ? '<div style="white-space:pre-wrap;overflow-wrap:anywhere">توضیحات نشانی • ' + esc(o.addressDetails) + '</div>'
+    : "");
+}
+
 function orderDetails(o) {
   return (
     ((o.extras || []).length
@@ -777,7 +783,7 @@ function invoice(i, kitchen = false) {
         "<hr>" +
         esc(o.phone) +
         "<br>" +
-        esc(o.address)) +
+        deliveryAddress(o)) +
     "</div>";
   document.body.append(box);
   const picker = box.querySelector("select");

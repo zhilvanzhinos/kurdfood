@@ -180,12 +180,12 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.9.9";
+const version = "0.9.10";
 save(
   "release",
   {
     id: version,
-    notes: "دریافت نشانی مستقل از محاسبه کرایه و تست سرویس نشان در مدیریت",
+    notes: "ثبت پلاک، ساختمان، واحد و راهنمای پیک جدا از نشانی نقشه",
   },
   "system",
 );
@@ -1538,6 +1538,7 @@ function api(path, b, ip) {
       payment,
       total: b.total,
       commission,
+      addressDetails: path === "/estimate" || b.addressDetails == null || b.addressDetails === "" ? "" : str(b.addressDetails, 300),
       address: path === "/estimate" ? "" : str(b.address, 400),
       phone: b.phone,
       status: "جدید",
@@ -1827,6 +1828,7 @@ function api(path, b, ip) {
                   shipping: o.shipping,
                   phone: o.phone,
                   address: o.address,
+                  addressDetails: o.addressDetails,
                   payment: o.payment,
                   total: o.total,
                 },

@@ -389,7 +389,7 @@
               (o.status === "تحویل"
                 ? money(o.fee) +
                   (o.paid ? " • تسویه شده" : " • در انتظار تسویه")
-                : esc(o.address) +
+                : deliveryAddress(o) +
                   " • " +
                   o.phone +
                   (p
@@ -687,7 +687,9 @@
         ]
           .map((a) => '<option value="' + esc(a) + '">')
           .join("") +
-        '</datalist><small id="addressStatus" role="status">برای تکمیل نشانی، مقصد را روی نقشه انتخاب کنید.</small><p>ارسال با ' +
+        '</datalist><small id="addressStatus" role="status">برای تکمیل نشانی، مقصد را روی نقشه انتخاب کنید.</small>' +
+        '<label for="addressDetails">توضیحات تکمیلی نشانی (اختیاری)</label>' +
+        '<textarea id="addressDetails" rows="2" maxlength="300" placeholder="مثلاً پلاک ۱۲، ساختمان باران، طبقه دوم، واحد ۴، زنگ سمت راست"></textarea><p>ارسال با ' +
         courierName(s.courier) +
         '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><button type="button" id="retryAddress" hidden>دریافت دوباره نشانی</button><div id="mapResult" aria-live="polite"></div><b id="fare"></b><label>روش پرداخت<select id="payment"><option value="cash">نقدی در محل</option>' +
         (options.online
@@ -865,7 +867,7 @@
           } else {
             address.value = autoAddress = result.address.trim();
             address.removeAttribute("aria-invalid");
-            addressState("نشانی از نقشه دریافت شد. در صورت نیاز پلاک و واحد را اضافه کنید.");
+            addressState("نشانی از نقشه دریافت شد.");
             el("mapResult").textContent = autoAddress;
           }
         } catch {
@@ -1023,6 +1025,7 @@
           total: total(),
           phone: el("phone").value,
           address: address.value.trim(),
+          addressDetails: el("addressDetails").value.trim(),
         });
         if (o.redirect) {
           location.assign(o.redirect);
@@ -1415,7 +1418,7 @@
               "<br>" +
               o.phone +
               " • " +
-              esc(o.address) +
+              deliveryAddress(o) +
               (o.shipping
                 ? "<br>" +
                   esc(o.shipping.zone || "ارسال") +
@@ -1757,6 +1760,7 @@
             o.id +
             '" onclick="orderChat(this.dataset.id)">پیام به فروشگاه</button>' +
             orderDetails(o) +
+            (o.address ? "<br>نشانی تحویل • " + deliveryAddress(o) : "") +
             (o.driver && o.status === "ارسال"
               ? '<button onclick="live(' + i + ')">موقعیت پیک</button>'
               : "") +
