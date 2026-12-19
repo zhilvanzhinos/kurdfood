@@ -1,8 +1,10 @@
 import { auth, identify, clearSessions, allow } from "./faraz.mjs";
 import http from "node:http";
+import { Worker, MessageChannel, parentPort, workerData } from "node:worker_threads";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+const inDemo = workerData?.orderDemo === true;
 const key = process.env.ADMIN_KEY;
 if (!key || key.length < 24) throw Error("Set ADMIN_KEY (24+ characters)");
 const db = new DatabaseSync(process.env.DB_PATH || "food.db");
@@ -178,12 +180,12 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.9.6";
+const version = "0.9.7";
 save(
   "release",
   {
     id: version,
-    notes: "تکمیل خودکار نشانی تحویل از نقشه نشان",
+    notes: "دموی سفارش با به‌روزرسانی خودکار و اطلاعات مستقل",
   },
   "system",
 );
@@ -1281,7 +1283,7 @@ function api(path, b, ip) {
       return r;
     });
   }
-  const user = identify(b.token);
+  const user = inDemo ? demoPhone : identify(b.token);
   if (user && get("member", user)?.blocked && b.key !== key)
     return { error: "حساب غیرفعال است" };
   const mine = () => list("shop").filter((x) => user && x.owner === user);
@@ -1511,6 +1513,11 @@ function api(path, b, ip) {
   const a = Buffer.from(String(b.key || "")),
     k = Buffer.from(key);
   const admin = a.length === k.length && timingSafeEqual(a, k);
+  if (path === "/orderDemo") {
+    check(admin && !inDemo);
+    check(["enable", "disable", "status"].includes(b.action));
+    return { access: demoAccess(b.action) };
+  }
   if (path === "/systemUpdate" || path === "/updateStatus") {
     check(admin);
     const dir = process.env.UPDATE_DIR;
@@ -2064,6 +2071,8 @@ function restoreBackup(data) {
         db.exec("DELETE FROM main." + table + "; INSERT INTO main." + table +
           " SELECT * FROM saved." + table + " ORDER BY rowid");
       }
+      // A restore must not reactivate an old private demo link.
+      db.exec("DELETE FROM records WHERE kind='settings' AND id='orderDemo'");
       db.exec(trigger.sql);
       db.exec("COMMIT");
     } catch (e) {
@@ -2090,7 +2099,7 @@ function dailyBackup() {
     console.error("Daily backup failed", e.message);
   }
 }
-if (process.env.DB_PATH !== ":memory:") {
+if (!inDemo && process.env.DB_PATH !== ":memory:") {
   dailyBackup();
   setInterval(dailyBackup, 3600000).unref();
 }
@@ -2131,6 +2140,108 @@ async function backupRequest(req, res) {
   }
 }
 
+// The demo runs this same release in a worker with its own SQLite file, identity
+// and environment. Only the main server owns the map credentials and HTTP port.
+const demoPhone = "09000000000";
+const demoPaths = new Set([
+  "/site", "/catalog", "/me", "/profile", "/menu", "/vendor", "/shop",
+  "/status", "/quote", "/paymentOptions", "/estimate", "/buy", "/track",
+  "/review", "/receipt", "/live", "/money", "/club", "/reservations",
+  "/inbox", "/seen", "/threads", "/thread", "/send", "/resolve", "/basket",
+]);
+let demoWorker;
+function demoAccess(action) {
+  if (action === "enable" || action === "disable") {
+    const encrypted = action === "enable" ? seal(randomUUID()) : "";
+    save("settings", { id: "orderDemo", encrypted }, "admin");
+  }
+  const encrypted = get("settings", "orderDemo")?.encrypted;
+  if (!encrypted) return "";
+  try {
+    return unseal(encrypted);
+  } catch {
+    return "";
+  }
+}
+
+function startDemo() {
+  const file = process.env.DB_PATH || "food.db";
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { orderDemo: true },
+    env: {
+      ADMIN_KEY: randomUUID(),
+      DB_PATH: file === ":memory:" ? file : file + ".demo",
+    },
+  });
+  worker.on("error", () => console.error("Demo worker failed"));
+  worker.on("exit", () => {
+    if (demoWorker === worker) demoWorker = undefined;
+  });
+  return worker;
+}
+
+async function demoRequest(path, body, access) {
+  const expected = demoAccess();
+  if (!access || !expected || access !== expected) return null;
+  if (path === "/reverseAddress") {
+    const quote = await demoRequest("/quote", body, access);
+    check(quote?.pin && !quote.outside);
+    return reverseAddress(quote.pin, "demo");
+  }
+  if (!demoPaths.has(path)) return { error: "این امکان در دموی سفارش فعال نیست." };
+  if (["/buy", "/estimate"].includes(path) && (body.payment ?? "cash") !== "cash")
+    return { error: "در دمو فقط پرداخت نقدی آزمایشی فعال است." };
+  demoWorker ??= startDemo();
+  const worker = demoWorker;
+  const { port1, port2 } = new MessageChannel();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      port1.close();
+      reject(Error("busy"));
+    }, 10000);
+    port1.once("message", ({ result, error }) => {
+      clearTimeout(timer);
+      port1.close();
+      if (error) reject(Error(error));
+      else resolve(result);
+    });
+    worker.postMessage({ path, body, port: port2 }, [port2]);
+  });
+}
+
+function runDemo() {
+  if (!get("member", demoPhone))
+    save("member", { id: demoPhone, blocked: false }, "demo");
+  if (!list("shop").length) {
+    api("/shop", {
+      key, name: "فست فود باران (آزمایشی)", storeType: "فست‌فود", category: "پیتزا",
+      approved: true, open: true, minutes: 20, delivery: 15000,
+      mode: "percent", rate: 8, fee: 90,
+      items: [
+        { name: "پیتزا مخصوص", price: 180000 },
+        { name: "پیتزا پپرونی", price: 210000 },
+        { name: "پیتزا مرغ و قارچ", price: 195000 },
+        { name: "چیزبرگر", price: 120000 },
+        { name: "همبرگر مخصوص", price: 150000 },
+        { name: "ساندویچ مرغ", price: 110000 },
+        { name: "سیب زمینی", price: 70000 },
+        { name: "نوشابه", price: 25000 },
+      ],
+    });
+    save("shop", { ...list("shop")[0], owner: demoPhone }, "demo");
+  }
+  parentPort.on("message", async ({ path, body, port }) => {
+    try {
+      const result = await api(path, { ...body, key: "", token: "" }, "demo");
+      port.postMessage({ result });
+    } catch (e) {
+      port.postMessage({ error: e.message === "invalid" ? "invalid" : "busy" });
+    } finally {
+      port.close();
+    }
+  });
+}
+
 const template = readFileSync("index.html", "utf8");
 function page() {
   const mapKey = process.env.NESHAN_WEB_KEY || "";
@@ -2149,8 +2260,12 @@ export const server = http
     } finally {
       requests--;
     }
-  })
-  .listen(Number(process.env.PORT || 3000));
+  });
+if (inDemo) runDemo();
+else {
+  server.on("close", () => demoWorker?.terminate());
+  server.listen(Number(process.env.PORT || 3000));
+}
 
 async function handleRequest(req, res) {
   res.setHeader("Cache-Control", "no-store");
@@ -2240,7 +2355,7 @@ async function handleRequest(req, res) {
   }
   if (
     req.method === "GET" &&
-    (req.url === "/" ||
+    (req.url === "/" || req.url === "/demo/" ||
       req.url.startsWith("/?invite=") ||
       req.url.startsWith("/?payment="))
   ) {
@@ -2261,11 +2376,10 @@ async function handleRequest(req, res) {
       raw += part;
       check(raw.length < (req.url === "/upload" ? 500000 : 64000));
     }
-    const result = await api(
-      req.url,
-      JSON.parse(raw),
-      req.socket.remoteAddress,
-    );
+    const body = JSON.parse(raw);
+    const result = req.url.startsWith("/demo/")
+      ? await demoRequest(req.url.slice(5), body, req.headers["x-demo-access"])
+      : await api(req.url, body, req.socket.remoteAddress);
     if (result === null) res.statusCode = 403;
     res.end(JSON.stringify(result));
   } catch (e) {

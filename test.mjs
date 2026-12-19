@@ -242,6 +242,35 @@ try {
   assert.ok((await post("saveSettings", { ...reply, key })).hasReverseKey);
   assert.ok(!JSON.stringify(await post("history", { key })).includes(service));
   assert.ok(!(await (await real(base)).text()).includes(service));
+  await post("orderDemo", { action: "enable", token }, 400);
+  const control = action => post("orderDemo", { key, action });
+  assert.equal((await control("status")).access, "");
+  const { access } = await control("enable");
+  assert.ok(access && (await control("status")).access === access);
+  assert.ok(!JSON.stringify(await post("history", { key })).includes(access));
+  async function demo(path, body = {}, status = 200, link = access) {
+    const response = await real(base + "/demo/" + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Demo-Access": link },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, status, path);
+    return response.json();
+  }
+  await demo("menu", {}, 403, "");
+  assert.equal((await demo("me")).phone, "09000000000");
+  const [baran] = await demo("menu");
+  assert.ok(baran.open && baran.id !== id);
+  assert.ok((await demo("settings", { key })).error);
+  assert.ok((await demo("systemUpdate", { key })).error);
+  const demoOrder = { phone: "09000000000", shop: baran.id, address: "آزمایش", pin,
+    qty: baran.items.map((_, i) => Number(!i)), total: baran.items[0].price + baran.delivery };
+  assert.ok((await demo("buy", { ...demoOrder, payment: "zibal" })).error);
+  const testOrder = await demo("buy", demoOrder);
+  assert.equal((await demo("vendor")).orders[0].id, testOrder.id);
+  assert.equal((await demo("me")).orders[0].id, testOrder.id);
+  await post("track", testOrder, 400);
+  assert.ok(!(await post("menu")).some(shop => shop.id === baran.id));
   const previousFetch = global.fetch;
   try {
     global.fetch = async (url, opts) => {
@@ -250,12 +279,21 @@ try {
       return Response.json({ formatted_address: "سقز، خیابان نمونه" });
     };
     assert.deepEqual(await post("reverseAddress", lookup), { address: "سقز، خیابان نمونه" });
+    assert.equal((await demo("reverseAddress", demoOrder)).address, "سقز، خیابان نمونه");
     global.fetch = async () => new Response("", {status: 429});
     assert.ok((await post("reverseAddress", lookup)).message);
   } finally {
     global.fetch = previousFetch;
   }
   assert.equal((await post("saveSettings", { ...reply, key, removeReverseKey: true })).hasReverseKey, false);
+  assert.ok((await demo("reverseAddress", demoOrder)).message);
+  await control("disable");
+  await demo("me", {}, 403);
+  const rotated = (await control("enable")).access;
+  assert.notEqual(rotated, access);
+  await demo("me", {}, 403);
+  assert.equal((await demo("me", {}, 200, rotated)).orders[0].id, testOrder.id);
+  await control("disable");
   const card = await post("buy", { ...order, pin, total: 120, payment: "pos" });
   assert.equal((await post("track", card)).payment, "pos");
   await post("saveSettings", { ...reply, key, pos: false });

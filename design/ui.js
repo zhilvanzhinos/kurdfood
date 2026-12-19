@@ -3,7 +3,7 @@ let siteInfo,
   where,
   slide = 0,
   slideTimer,
-  city = localStorage.city || "سقز";
+  city = isDemo ? "سقز" : localStorage.city || "سقز";
 const icon = (d) =>
   '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' +
   d +
@@ -963,7 +963,7 @@ async function landing() {
     const id = url.hash.slice(1);
     const i = shops.findIndex((x) => x.id === id);
     if (i >= 0) {
-      history.replaceState(null, "", "/");
+      history.replaceState(null, "", isDemo ? "/demo/" : "/");
       city = shops[i].city;
       brand();
       await menu(i);
@@ -976,7 +976,7 @@ async function landing() {
     try {
       receipt = await api("receipt", { id });
     } catch {}
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", isDemo ? "/demo/" : "/");
   app.innerHTML =
     "<section><h2>" +
     (receipt

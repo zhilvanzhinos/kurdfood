@@ -207,7 +207,22 @@
           .replaceAll("&", "&amp;")
           .replaceAll("<", "&lt;")
           .replaceAll('"', "&quot;");
-    let token = sessionStorage.token || "",
+    const isDemo = location.pathname === "/demo/";
+    if (isDemo) {
+      if (/^#[0-9a-f-]{36}$/.test(location.hash)) {
+        sessionStorage.orderDemo = location.hash.slice(1);
+        history.replaceState(null, "", "/demo/");
+      }
+      document.querySelectorAll('button[onclick="admin()"]').forEach(button => {
+        button.textContent = "فروشگاه تست";
+        button.onclick = () => admin(true);
+      });
+      const notice = document.createElement("div");
+      notice.className = "demo-notice";
+      notice.textContent = "دموی سقز فود " + document.querySelector("meta[name=release]").content + " • سفارش و پرداخت آزمایشی است. اطلاعات واقعی وارد نکنید.";
+      el("app").before(notice);
+    }
+    let token = isDemo ? "demo" : sessionStorage.token || "",
       me,
       profile,
       vendor = false,
@@ -228,15 +243,23 @@
         "site",
         "catalog",
       ].includes(path);
-      const r = await fetch("/" + path, {
+      const r = await fetch((isDemo ? "/demo/" : "/") + path, {
         signal:
           readOnly && AbortSignal.timeout
             ? AbortSignal.timeout(15000)
             : undefined,
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(isDemo ? { "X-Demo-Access": sessionStorage.orderDemo || "" } : {}),
+        },
         body: JSON.stringify({ ...body, token }),
       });
+      if (isDemo && r.status === 403) {
+        sessionStorage.removeItem("orderDemo");
+        app.textContent = "لینک دمو فعال نیست. از پنل مدیریت لینک جدید را باز کنید.";
+        throw Error("دسترسی دمو فعال نیست");
+      }
       if (!r.ok)
         throw Error(
           r.status === 403
@@ -1088,6 +1111,7 @@
     }
 
     async function admin(v = false) {
+      if (isDemo) v = true;
       stopViews();
       clearInterval(timer);
       vendor = v;
@@ -1155,6 +1179,7 @@
         ]],
         ["support", "نگهداری", [
           ["maintenance", "بکاپ و به‌روزرسانی", maintenancePage],
+          ["orderDemo", "دموی سفارش", () => orderDemo()],
           ["versions", "نسخه‌ها", updates],
           ["history", "تاریخچه", logs],
         ]],
@@ -1184,6 +1209,19 @@
         ${data.shops.length > 5 ? '<input type="search" placeholder="نام فروشگاه" oninput="filterShops(this)">' : ""}
         ${data.shops.map((x,i) => '<button data-shop onclick="edit(' + i + ')">' + esc(x.name) + " • " + esc(typeOfStore(x)) + '</button>').join("") || '<p>هنوز فروشگاهی ثبت نشده است.</p>'}
       </section>`;
+    }
+    async function orderDemo(action = "status") {
+      const panel = el("panel");
+      const { access } = await api("orderDemo", { key, action });
+      if (!panel.isConnected) return;
+      panel.innerHTML = `<section><h2>دموی سفارش</h2>
+        <p>با هر به‌روزرسانی سایت، دمو هم به‌روز می‌شود. مشتری، فروشگاه و سفارش‌های آزمایشی جدا ذخیره می‌شوند.</p>
+        <p>دمو از تنظیمات نشان سایت استفاده می‌کند. درخواست نشانی از سهمیهٔ نشان کم می‌شود.</p>
+        ${access ? `<p>هرکس لینک را داشته باشد به حساب و فروشگاه آزمایشی دسترسی دارد. لینک را خصوصی نگه دارید.</p>
+          <a class="demo-link" target="_blank" rel="noopener noreferrer" href="/demo/#${esc(access)}">ورود به دمو ↗</a>
+          <button onclick="orderDemo('disable')">غیرفعال کردن لینک</button>` :
+          `<button class="on" onclick="orderDemo('enable')">فعال کردن دمو</button>`}
+        </section>`;
     }
     function maintenancePage() {
       el("panel").innerHTML = `<section><h2>پشتیبان‌گیری و نگهداری</h2>
@@ -1537,12 +1575,17 @@
         profile = me.profile || { favorites: [], addresses: [] };
       } catch (e) {
         token = "";
-        sessionStorage.clear();
+        if (!isDemo) sessionStorage.clear();
         me = profile = null;
         throw e;
       }
     }
     async function logout() {
+      if (isDemo) {
+        sessionStorage.removeItem("orderDemo");
+        location.replace("/");
+        return;
+      }
       stopViews();
       await api("logout");
       token = "";
@@ -1679,6 +1722,8 @@
   <script src="/design/ui.js"></script>
   <script src="/design/live.js"></script>
   <script>
-    landing().catch(connectionError);
+    landing().catch(() => {
+      if (!isDemo || sessionStorage.orderDemo) connectionError();
+    });
   </script>
 </html>

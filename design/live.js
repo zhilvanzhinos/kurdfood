@@ -19,7 +19,7 @@ el("installApp").onclick = async () => {
   el("installApp").hidden = true;
   await event?.prompt();
 };
-if ("serviceWorker" in navigator)
+if (!isDemo && "serviceWorker" in navigator)
   navigator.serviceWorker
     .register("/sw.js", { updateViaCache: "none" })
     .catch(console.warn);

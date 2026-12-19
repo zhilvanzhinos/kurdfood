@@ -930,3 +930,5 @@ summary { cursor: pointer; font-weight: 700; }
 .meal-option img { width: 58px; height: 58px; object-fit: cover; border-radius: 12px; }
 .meal-option .quantity { display: flex; align-items: center; gap: 10px; margin-right: auto; }
 .quantity button { padding: 8px 14px; }
+.demo-notice { text-align: center; padding: 10px; background: var(--tint); color: var(--accent); }
+.demo-link { display: inline-block; padding: 12px 18px; margin: 4px; background: var(--brand); color: white; border-radius: 12px; }
