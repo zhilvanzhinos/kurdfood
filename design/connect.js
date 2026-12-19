@@ -21,7 +21,10 @@ function mapCenter(id) {
       : [32.42, 53.68];
 }
 async function regions() {
-  regionList = await api("regions", { key });
+  const panel = el("panel");
+  const list = await api("regions", { key });
+  if (!panel?.isConnected) return;
+  regionList = list;
   el("panel").innerHTML =
     '<section><div class="row"><h2>مدیریت شهرها</h2><button class="on" onclick="regionForm()">افزودن شهر</button></div><p>آمار بر اساس سفارش‌های تحویل‌شده است. فروش شامل کرایه نیست.</p></section><div class="regionGrid">' +
     regionList
@@ -105,7 +108,17 @@ function messageView() {
   stopViews();
   clearInterval(timer);
   window.scrollTo(0, 0);
-  app.innerHTML =
+  const target = el("panel") || app;
+  if (target !== app) {
+    const workspace = app.querySelector(".workspace");
+    workspace.dataset.page = "messages";
+    el("subpages").replaceChildren();
+    for (const b of workspace.querySelectorAll(".tools button")) {
+      if (b.dataset.page === "messages") b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    }
+  }
+  target.innerHTML =
     '<section class="mail"><div class="row"><button id="backOffice">بازگشت</button><button onclick="inbox()">اعلان‌ها</button><button onclick="threads()">پیام‌ها و تیکت‌ها</button></div><hr><div id="mailBody"></div></section>';
   el("backOffice").onclick = () =>
     key ? admin() : vendor ? admin(true) : account();

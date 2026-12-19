@@ -5,7 +5,7 @@
     content="width=device-width,initial-scale=1"
   /><title>سقز فود</title>
   <link rel="manifest" href="/design/app.webmanifest" />
-  <meta name="theme-color" content="#c52c46" />
+  <meta name="theme-color" content="#a20720" />
   <meta name="release" content="__VERSION__" />
   <link rel="icon" type="image/png" href="/design/icon192.png" />
   <link rel="apple-touch-icon" href="/design/icon192.png" />
@@ -185,8 +185,8 @@
       "
     ></select
     ><button aria-label="تغییر پوسته" onclick="toggleTheme()">◐</button>
-    <button onclick="home()">سفارش غذا</button
-    ><button onclick="admin()">مدیریت</button
+    <button class="desktop" onclick="home()">سفارش غذا</button><button class="desktop" onclick="focusTracking()">پیگیری سفارش</button
+    ><button class="desktop" onclick="admin()">مدیریت</button
     ><button id="notify" hidden onclick="inbox()">اعلان‌ها</button
     ><button onclick="account()">حساب من و فروشگاه</button>
   </header>
@@ -194,7 +194,7 @@
   <nav>
     <button onclick="home()">خانه</button
     ><button onclick="account()">حساب من</button
-    ><button onclick="home().then(() => el('code').focus())">پیگیری</button
+    ><button onclick="focusTracking()">پیگیری</button
     ><button onclick="admin()">مدیریت</button>
   </nav>
   <small>قیمت‌ها به تومان</small>
@@ -435,7 +435,9 @@
       );
     }
     async function services() {
+      const pagePanel = el("panel");
       const c = await api("settings", { key });
+      if (pagePanel && !pagePanel.isConnected) return;
       if (vendor || !key) return;
       const field = (k, title, hint = "") =>
         "<label>" +
@@ -485,11 +487,10 @@
     }
 
     function manageDrivers() {
-      app
-        .querySelector("section")
-        .insertAdjacentHTML(
+      el("panel").replaceChildren();
+      el("panel").insertAdjacentHTML(
           "beforeend",
-          "<details><summary>مدیریت پیک‌ها</summary>" +
+          "<section><h2>مدیریت پیک‌ها</h2>" + (data.drivers.length ? "" : "<small>هنوز پیکی ثبت نشده است.</small>") +
             data.drivers
               .map(
                 (d, i) =>
@@ -504,7 +505,7 @@
                   "</button></p>",
               )
               .join("") +
-            "</details>",
+            "</section>",
         );
     }
     async function approve(i) {
@@ -565,6 +566,7 @@
     }
 
     async function home() {
+      window.scrollTo(0,0);
       stopViews();
       clearInterval(timer);
       vendor = false;
@@ -585,6 +587,12 @@
           ? "پیک رستوران"
           : "پیک ثبت نشده";
     }
+    async function focusTracking() {
+      if (!el("code")) await home();
+      if (!el("code")) return account();
+      el("code").focus();
+      el("tracking").scrollIntoView({block:"center"});
+    }
     async function track() {
       const box = el("state"),
         id = el("code").value;
@@ -602,18 +610,19 @@
     }
     async function menu(i) {
       if (token) await refresh();
+      window.scrollTo(0,0);
       const options = await api("paymentOptions");
       s = shops[i];
       if (!s.open) return alert("رستوران بسته است");
       q = s.items.map(() => 0);
       app.innerHTML =
-        "<section><h2>" +
+        '<section class="food-menu"><button onclick="home()">→ بازگشت به رستوران‌ها</button><h2>' +
         esc(s.name) +
-        '</h2><button onclick="favorite()">♡ علاقه‌مندی</button>' +
+        '</h2><button onclick="favorite()">♡ علاقه‌مندی</button><details><summary>نظر مشتریان (' + money(s.reviews.length) + ')</summary>' +
         s.reviews
           .map((r) => "<p>★ " + r.stars + " " + esc(r.text) + "</p>")
           .join("") +
-        s.items
+        '</details>' + s.items
           .map(
             (x, j) =>
               '<hr><div class="row">' +
@@ -628,7 +637,7 @@
                 ? "<del>" + money(x.original) + "</del> "
                 : "") +
               money(x.price) +
-              "<div><button " +
+              '<div class="quantity" dir="ltr"><button aria-label="افزودن" ' +
               (x.sold ? "disabled" : "") +
               ' onclick="change(' +
               j +
@@ -636,12 +645,12 @@
               (x.sold ? "تمام شد" : "+") +
               '</button> <span id="q' +
               j +
-              '">۰</span> <button onclick="change(' +
+              '">۰</span> <button aria-label="کم کردن" onclick="change(' +
               j +
               ',-1)">−</button></div></div>',
           )
           .join("") +
-        '</section><form onsubmit="event.preventDefault();buy(this)"><input readonly value="' +
+        '</section><form onsubmit="event.preventDefault();buy(this)"><h2>تکمیل سفارش</h2><input readonly value="' +
         (me?.phone || "") +
         '" id="phone"  placeholder="موبایل مثل 09123456789" pattern="09[0-9]{9}"><input required maxlength="400" id="address" list="addresses"  placeholder="نشانی کامل در ' +
         esc(s.city) +
@@ -1069,10 +1078,11 @@
       stopViews();
       clearInterval(timer);
       vendor = v;
+      window.scrollTo(0,0);
       if (v) key = "";
       if (!key && !v) {
         app.innerHTML =
-          '<form onsubmit="event.preventDefault();key=el(\'pass\').value;admin()"><input type=password required id=pass placeholder="کلید مدیریت"><button>ورود</button></form>';
+          '<form class="entry" onsubmit="event.preventDefault();key=el(\'pass\').value;admin()"><h2>ورود به مدیریت</h2><label>کلید مدیریت<input type=password dir=ltr required id=pass autocomplete="current-password"></label><button class="on">ورود به پنل</button></form>';
         return;
       }
       try {
@@ -1082,61 +1092,174 @@
         if (!v) admin();
         throw e;
       }
-      app.innerHTML =
-        '<section><button onclick="admin(vendor)">تازه‌سازی سفارش‌ها</button><button onclick="edit()">رستوران جدید</button><button onclick="logs()">تاریخچه تغییرات</button><button onclick="updates()">به‌روزرسانی‌ها</button><button onclick="home()">خروج</button><hr>' +
-        data.shops
-          .map(
-            (x, i) =>
-              '<button onclick="edit(' + i + ')">' + esc(x.name) + "</button>",
-          )
-          .join("") +
-        '</section><div id="panel"></div>';
-      if (v) {
-        const buttons = app.querySelectorAll("section button");
-        for (let j of [1, 2, 3]) buttons[j].remove();
-        buttons[4].onclick = logout;
-      }
-      if (!v) {
-        manageDrivers();
-        app
-          .querySelector("section")
-          .insertAdjacentHTML(
-            "afterbegin",
-            '<button class="on" onclick="services()">تنظیمات سرویس‌ها و پرداخت</button><button onclick="backupPanel()">بکاپ و بازیابی</button><button onclick="systemUpdate(this)">به‌روزرسانی سایت</button>',
-          );
-      }
-      dashboard(v);
+      app.innerHTML = `
+        <div class="workspace">
+          <div class="panel-top">
+            <h2>${v ? "پنل رستوران" : "مدیریت " + esc(siteInfo.name)}</h2>
+            <button onclick="${v ? "logout()" : "home()"}">خروج از پنل</button>
+          </div>
+          <div class="page-strip">
+            <div class="tools" role="navigation" aria-label="صفحات پنل" dir="rtl"></div>
+            <button class="more-pages" aria-label="ادامهٔ منو" onclick="scrollPages()">‹</button>
+          </div>
+          <div id="subpages"></div>
+          <div class="workbody">
+            <div class="order-tools">
+              <div class="row"><h2>سفارش‌ها</h2><button onclick="admin(vendor)">تازه‌سازی ↻</button></div>
+              <div class="order-filters">
+                <input type="search" id="order-search" placeholder="جست‌وجوی کد، موبایل یا رستوران" oninput="filterOrders(1)">
+                <select id="order-status" aria-label="وضعیت سفارش" onchange="filterOrders(1)">
+                  <option value="">همه وضعیت‌ها</option><option value="active">در جریان</option>
+                  <option>جدید</option><option>تأیید</option><option>ارسال</option><option>تحویل</option><option>لغو</option>
+                </select>
+              </div>
+            </div>
+            <div id="panel"></div>
+            <p id="no-orders" class="empty" hidden></p>
+            <div id="order-pages" hidden>
+              <button onclick="turnOrders(-1)">قبلی</button>
+              <span aria-live="polite"></span>
+              <button onclick="turnOrders(1)">بعدی</button>
+            </div>
+          </div>
+        </div>`;
       countInbox();
-      app
-        .querySelector("section")
-        .insertAdjacentHTML(
-          "afterbegin",
-          '<button onclick="threads()">پیام‌ها و تیکت‌ها</button>' +
-            (!v ? '<button onclick="regions()">مدیریت شهرها</button>' : ""),
-        );
-      app
-        .querySelector("section")
-        .insertAdjacentHTML(
-          "afterbegin",
-          '<button onclick="reservations()">رزروها و مراسم</button>' +
-            (!v
-              ? '<button onclick="campaigns()">تبلیغات و باشگاه</button>'
-              : ""),
-        );
-      app
-        .querySelector("section")
-        .insertAdjacentHTML(
-          "afterbegin",
-          v
-            ? '<button onclick="wallet(data.shops[0].id)">مطالبات و برداشت</button>'
-            : '<button onclick="finance()">امور مالی و زیبال</button>',
-        );
-      app
-        .querySelector("section")
-        .insertAdjacentHTML("beforeend", '<div id="sales"></div>');
-      paintPanel();
+      const pages = [
+        ["orders", "سفارش‌ها", paintPanel],
+        ["shops", "رستوران‌ها", shopPage],
+        ["bookings", "رزروها", reservations],
+        ["messages", "پیام‌ها", threads],
+        ["finance", v ? "مطالبات" : "امور مالی", v ? () => wallet(data.shops[0].id) : finance],
+      ];
+      if (!v) pages.push(
+        ["drivers", "پیک‌ها", manageDrivers],
+        ["users", "کاربران", members],
+        ["campaigns", "تبلیغات و باشگاه", campaigns],
+        ["settings", "تنظیمات", [
+          ["appearance", "ظاهر سایت", customize],
+          ["cities", "شهرها", regions],
+          ["services", "سرویس‌ها و پرداخت", services],
+        ]],
+        ["support", "نگهداری", [
+          ["maintenance", "بکاپ و به‌روزرسانی", maintenancePage],
+          ["versions", "نسخه‌ها", updates],
+          ["history", "تاریخچه", logs],
+        ]],
+      );
+      const strip = app.querySelector(".tools");
+      function tab(target, name, label) {
+        const button = document.createElement("button");
+        button.dataset.page = name;
+        button.textContent = label;
+        button.onclick = () => openPage(name);
+        target.append(button);
+      }
+      for (const [name, label] of pages) tab(strip, name, label);
+      strip.closest(".workspace").pages = pages;
+      orderPage = 1;
+      openPage("orders", "replace");
+    }
+    function scrollPages() {
+      const strip = app.querySelector(".tools");
+      const end = strip.scrollWidth - strip.clientWidth;
+      strip.scrollTo({ left: -strip.scrollLeft >= end - 2 ? 0 : strip.scrollLeft - strip.clientWidth * .8 });
+    }
+    function shopPage() {
+      el("panel").innerHTML = `<section class="shop-list">
+        <div class="row"><h2>رستوران‌ها (${money(data.shops.length)})</h2>
+        ${vendor ? "" : '<button class="on" onclick="edit()">＋ رستوران جدید</button>'}</div>
+        ${data.shops.length > 5 ? '<input type="search" placeholder="نام رستوران" oninput="filterShops(this)">' : ""}
+        ${data.shops.map((x,i) => '<button data-shop onclick="edit(' + i + ')">' + esc(x.name) + '</button>').join("") || '<p>هنوز رستورانی ثبت نشده است.</p>'}
+      </section>`;
+    }
+    function maintenancePage() {
+      el("panel").innerHTML = `<section><h2>پشتیبان‌گیری و نگهداری</h2>
+        <button class="on" onclick="backupPanel()">بکاپ و بازیابی</button>
+        <button onclick="systemUpdate(this)">به‌روزرسانی سایت</button></section>`;
+    }
+    async function openPage(name, mode = "push") {
+      const workspace = app.querySelector(".workspace");
+      if (!workspace) return;
+      const page = workspace.pages.find(([id,, action]) =>
+        id === name || (Array.isArray(action) && action.some(([sub]) => sub === name)));
+      if (!page) return;
+      stopViews();
+      const [id,, action] = page;
+      const submenu = el("subpages");
+      submenu.replaceChildren();
+      let render = action;
+      if (Array.isArray(action)) {
+        const selected = action.find(([sub]) => sub === name) || action[0];
+        name = selected[0];
+        render = selected[2];
+        for (const [sub, label] of action) {
+          const btn = document.createElement("button");
+          btn.textContent = label;
+          btn.dataset.page = sub;
+          btn.onclick = () => openPage(sub);
+          if (sub === name) btn.setAttribute("aria-current", "page");
+          submenu.append(btn);
+        }
+      }
+      if (mode === "replace") history.replaceState({ panelPage: name }, "");
+      else if (mode === "push" && history.state?.panelPage !== name)
+        history.pushState({ panelPage: name }, "");
+      for (const btn of workspace.querySelectorAll(".tools button")) {
+        if (btn.dataset.page === id) {
+          btn.setAttribute("aria-current", "page");
+          btn.scrollIntoView({block:"nearest",inline:"nearest"});
+        } else btn.removeAttribute("aria-current");
+      }
+      workspace.dataset.page = name;
+      window.scrollTo(0,0);
+      const panel = document.createElement("div");
+      panel.id = "panel";
+      panel.textContent = "در حال دریافت اطلاعات…";
+      el("panel").replaceWith(panel);
+      try {
+        if (id === "orders") dashboard(vendor);
+        await render();
+      } catch (error) {
+        if (panel.isConnected) panel.textContent = error.message || "دریافت اطلاعات انجام نشد.";
+      }
+    }
+    window.addEventListener("popstate", event => {
+      if (!app.querySelector(".workspace")) return;
+      if (event.state?.panelPage) openPage(event.state.panelPage, "back");
+      else home();
+    });
+    function filterShops(input) {
+      for (const b of input.parentElement.querySelectorAll("[data-shop]"))
+        b.hidden = !b.textContent.includes(input.value.trim());
+    }
+    let orderPage = 1;
+    function turnOrders(step) {
+      filterOrders(orderPage + step);
+      app.querySelector(".order-tools").scrollIntoView();
+    }
+    function filterOrders(page = orderPage) {
+      const term = el("order-search").value.trim().replace(/[۰-۹]/g, c => "۰۱۲۳۴۵۶۷۸۹".indexOf(c));
+      const status = el("order-status").value;
+      const rows = Array.from(el("panel").querySelectorAll(":scope > article"));
+      const matches = rows.filter((row,i) => {
+        const o = data.orders[i];
+        const match = status === "active" ? !["تحویل","لغو"].includes(o.status) : !status || status === o.status;
+        return match && [o.id, o.phone, o.shop].join(" ").includes(term);
+      });
+      const count = matches.length, size = 8, pages = Math.ceil(count / size);
+      orderPage = Math.max(1, Math.min(page, pages));
+      const visible = new Set(matches.slice((orderPage - 1) * size, orderPage * size));
+      for (const row of rows) row.hidden = !visible.has(row);
+      const bar = el("order-pages");
+      bar.hidden = pages <= 1;
+      bar.firstElementChild.disabled = orderPage === 1;
+      bar.lastElementChild.disabled = orderPage >= pages;
+      bar.querySelector("span").textContent = "صفحهٔ " + money(orderPage) + " از " + money(pages);
+      el("no-orders").hidden = count > 0;
+      el("no-orders").textContent = data.orders.length ? "سفارشی با این مشخصات پیدا نشد." : "هنوز سفارشی ثبت نشده است.";
     }
     function paintPanel() {
+      if (!el("order-search")) return admin(vendor);
       const v = vendor;
       const sold = data.orders.filter((o) => o.status === "تحویل");
       const fares = (type) =>
@@ -1162,12 +1285,10 @@
         data.orders
           .map(
             (o, i) =>
-              "<article><b>" +
+              '<article><div class="order-head"><span>کد ' + esc(o.id) + '</span><strong>' + esc(o.status) + '</strong></div><b>' +
               esc(o.shop) +
               " • " +
               courierName(o.courier) +
-              " • " +
-              o.status +
               " • " +
               paymentText(o) +
               "</b><br>" +
@@ -1234,7 +1355,9 @@
                 .join("") +
               "</article>",
           )
-          .join("") || "سفارشی ثبت نشده";
+          .join("") || '<span hidden></span>';
+      el("panel").firstElementChild.classList.add("orders-view");
+      filterOrders();
       el("panel").firstChild.liveOrders = true;
     }
     async function updateOrder(i, status) {
@@ -1258,7 +1381,9 @@
         "<hr>نصب نسخه جدید از طریق سرور انجام می‌شود.</section>";
     }
     async function logs(before) {
+      const pagePanel = el("panel");
       const rows = await api("history", { key, before });
+      if (pagePanel && !pagePanel.isConnected) return;
       el("panel").innerHTML =
         rows
           .map(
@@ -1434,7 +1559,7 @@
       key = "";
       if (!token) {
         app.innerHTML =
-          '<section><h2>ورود به سقز فود</h2><input id="mobile" type=tel placeholder="09123456789"><button id="send">ارسال کد</button><div id="check"></div></section>';
+          '<section class="entry"><h2>ورود به سقز فود</h2><input id="mobile" type=tel placeholder="09123456789"><button id="send">ارسال کد</button><div id="check"></div></section>';
         el("send").onclick = async () => {
           const phone = el("mobile").value.trim();
           await api("otp", { phone });

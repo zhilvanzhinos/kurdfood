@@ -147,7 +147,9 @@ function book(i) {
   };
 }
 async function reservations(personal = false) {
+  const pagePanel = el("panel");
   const r = await api("reservations", { key, mine: personal });
+  if (pagePanel && !pagePanel.isConnected) return;
   const target = personal ? app : el("panel");
   const orders = personal ? r : r.bookings;
   target.innerHTML =
@@ -275,7 +277,9 @@ async function disableItem(kind, btn) {
   }
 }
 async function campaigns() {
+  const pagePanel = el("panel");
   const { flags: f, ads, coupons } = await api("campaigns", { key });
+  if (pagePanel && !pagePanel.isConnected) return;
   el("panel").innerHTML =
     '<form id="flags"><h2>مدیریت امکانات</h2>' +
     Object.entries({

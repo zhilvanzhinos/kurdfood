@@ -164,7 +164,7 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.9.2";
+const version = "0.9.3";
 save(
   "release",
   {
@@ -257,7 +257,7 @@ function priceList(s) {
 const site = () =>
   get("site", "main") || {
     name: "سقز فود",
-    color: "#d90964",
+    color: "#a20720",
     cities: ["سقز"],
     categories: [],
     banners: [],
@@ -2096,6 +2096,7 @@ async function handleRequest(req, res) {
       ["/design/live.js", "application/javascript"],
       ["/design/app.webmanifest", "application/manifest+json"],
       ["/design/saqqez-logo.png", "image/png"],
+        ["/design/kebab.webp", "image/webp"],
       ["/design/icon192.png", "image/png"],
       ["/design/icon512.png", "image/png"],
     ]);

@@ -88,7 +88,7 @@ async function syncLive() {
           vendor && d.orders[0] && d.orders[0].id !== data.orders[0]?.id;
         data.orders = d.orders;
         paintPanel();
-        dashboard(vendor, true);
+        dashboard(vendor);
         if (ring && context) {
           const osc = context.createOscillator();
           osc.connect(context.destination);

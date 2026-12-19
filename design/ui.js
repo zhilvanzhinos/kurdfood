@@ -67,7 +67,7 @@ async function storefront() {
   app.innerHTML =
     '<aside id="hero"></aside><div class="search">' +
     icon("M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0") +
-    '<input id="query" placeholder="جست‌وجوی غذا یا رستوران در ' +
+    '<input id="query" type="search" aria-label="جست‌وجوی غذا یا رستوران" placeholder="جست‌وجوی غذا یا رستوران در ' +
     esc(city) +
     '" oninput="show()"></div><div id="cats">' +
     ["همه", ...cats]
@@ -85,13 +85,15 @@ async function storefront() {
       .join("") +
     '</div><div class="row heading"><h2>رستوران‌های ' +
     esc(city) +
-    '</h2><select id="sort" onchange="sortShops()"><option value="">همه رستوران‌ها</option><option value="popular">محبوب‌ترین</option><option value="near">نزدیک‌ترین</option><option value="offer">تخفیف‌دار</option><option value="open">فقط باز</option></select></div><div id="grid"></div><section id="tracking"><input id="code" placeholder="کد پیگیری سفارش"><button onclick="track()">پیگیری سفارش</button><div id="state"></div></section>';
+    '</h2><select aria-label="مرتب‌سازی رستوران‌ها" id="sort" onchange="sortShops()"><option value="">همه رستوران‌ها</option><option value="popular">محبوب‌ترین</option><option value="near">نزدیک‌ترین</option><option value="offer">تخفیف‌دار</option><option value="open">فقط باز</option></select></div><div id="grid"></div><section id="tracking"><input id="code" placeholder="کد پیگیری سفارش"><button onclick="track()">پیگیری سفارش</button><div id="state"></div></section>';
+  el("code").onkeydown = event => { if (event.key === "Enter") track(); };
+  el("cats").hidden = !cats.length;
   const banners = siteInfo.banners.length
     ? siteInfo.banners
     : [
         {
           title: "امروز چی می‌چسبه؟",
-          image: local.find((x) => x.image)?.image,
+          image: "/design/kebab.webp",
         },
         ...local
           .filter((x) => x.image)
@@ -200,16 +202,21 @@ function distance(s) {
 function score(s) {
   return s.reviews.reduce((a, r) => a + r.stars, 0) / (s.reviews.length || 1);
 }
+function resetSearch() {
+  el("query").value = el("sort").value = "";
+  choose(el("cats").firstChild);
+  el("query").focus();
+}
 function show() {
   if (!el("grid")) return;
-  const t = el("query").value.trim(),
+  const normalize = value => value.replaceAll("ي","ی").replaceAll("ك","ک").replace(/[\s‌]+/g,"").toLowerCase();
+  const t = normalize(el("query").value),
     sort = el("sort").value;
   const matches = shops.filter(
     (s) =>
       s.city === city &&
       (!category || (s.category || "غذا") === category) &&
-      [s.name, s.category, ...s.items.map((x) => x.name)]
-        .join(" ")
+      normalize([s.name, s.category, ...s.items.map((x) => x.name)].join(" "))
         .includes(t) &&
       (sort !== "near" || (where && s.location)) &&
       (sort !== "offer" || (s.discount && s.until > Date.now())) &&
@@ -274,7 +281,9 @@ function show() {
           (x.open ? "مشاهده منو" : esc(x.start || "بسته")) +
           "</button></div></article>",
       )
-      .join("") || "<section>رستورانی با این مشخصات پیدا نشد.</section>";
+      .join("") || (t || sort || category
+        ? '<section class="empty">نتیجه‌ای پیدا نشد. <button onclick="resetSearch()">پاک کردن فیلترها</button></section>'
+        : '<section class="empty"><b>هنوز رستورانی در این شهر ثبت نشده است.</b><br><button onclick="account()">حساب من و ثبت رستوران</button></section>');
   tickDeals();
 }
 function tickDeals() {
@@ -289,8 +298,11 @@ function tickDeals() {
   }
 }
 setInterval(tickDeals, 1000);
-function dashboard(v, refreshOnly = false) {
-  app.querySelector(".dash")?.remove();
+function dashboard(v) {
+  const previous = app.querySelector(".dash");
+  const expanded = previous?.querySelector("details")?.open;
+  const sales = el("sales");
+  previous?.remove();
   const fmt = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tehran" });
   const date = (o) =>
     fmt.format(new Date(o.collectedAt || o.deliveredAt || o.at));
@@ -321,24 +333,22 @@ function dashboard(v, refreshOnly = false) {
       data.orders.filter((x) => !["تحویل", "لغو"].includes(x.status)).length,
     ],
   ];
-  app.insertAdjacentHTML(
+  app.querySelector(".workbody").insertAdjacentHTML(
     "afterbegin",
-    '<div class="dash"><h2>' +
-      (v ? "پنل رستوران" : "مدیریت " + esc(siteInfo.name)) +
-      '</h2><div class="metrics">' +
+    '<div class="dash"><div class="metrics">' +
       cards
         .map(
           ([label, n], i) =>
-            "<div>" +
+            "<div><span>" +
             label +
-            "<h2>" +
+            "</span><h2>" +
             money(n) +
             "</h2><small>" +
             (i < 2 ? "تومان" : "سفارش") +
             "</small></div>",
         )
         .join("") +
-      '</div><div class="chart"><b>فروش هفت روز اخیر · تومان</b><div class="bars">' +
+      '</div><details class="chart"><summary>گزارش فروش و کرایه‌ها</summary><b>فروش هفت روز اخیر · تومان</b><div class="bars">' +
       series
         .map(
           (n, i) =>
@@ -354,15 +364,10 @@ function dashboard(v, refreshOnly = false) {
             "</div>",
         )
         .join("") +
-      "</div></div></div>",
+      '</div><div id="sales"></div></details></div>',
   );
-  if (!v && !refreshOnly)
-    app
-      .querySelector("section")
-      .insertAdjacentHTML(
-        "afterbegin",
-        '<button onclick="customize()">ظاهر، شهرها و تبلیغات</button><button onclick="members()">کاربران</button>',
-      );
+  if (expanded) app.querySelector(".chart").open = true;
+  if (sales) el("sales").replaceWith(sales);
 }
 function members() {
   el("panel").innerHTML =
@@ -719,8 +724,10 @@ function prepaid(o) {
   return o.payment === "wallet" || o.payment === "zibal";
 }
 async function wallet(shop = null) {
+  const pagePanel = el("panel");
   const info = await api("money", { shop });
-  app.innerHTML =
+  if (pagePanel && !pagePanel.isConnected) return;
+  (pagePanel || app).innerHTML =
     '<section><button onclick="' +
     (shop ? "admin(true)" : "account()") +
     '">بازگشت</button><h2>' +
@@ -859,10 +866,12 @@ function report() {
     " تومان";
 }
 async function finance() {
+  const pagePanel = el("panel");
   const [g, m] = await Promise.all([
     api("gateway", { key }),
     api("finance", { key }),
   ]);
+  if (pagePanel && !pagePanel.isConnected) return;
   const today = new Date().toLocaleDateString("fa-IR", {
     timeZone: "Asia/Tehran",
     year: "numeric",
@@ -988,3 +997,13 @@ async function landing() {
       : "در صورت کسر مبلغ، از حساب من و کیف پول وضعیت تراکنش را بررسی کنید و دوباره پرداخت نکنید.") +
     '</p><button onclick="account()">حساب من</button></section>';
 }
+
+const navigationIcons = [
+  "M3 10l9-7 9 7v11h-7v-7h-4v7H3z",
+  "M20 21v-2a8 6 0 0 0-16 0v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
+  "M3 5h12v12H3zM15 9h4l3 5v3h-7M8 19a2 2 0 1 1-4 0 2 2 0 0 1 4 0M20 19a2 2 0 1 1-4 0 2 2 0 0 1 4 0",
+  "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+];
+document.querySelectorAll("body > nav button").forEach((button, i) => {
+  button.insertAdjacentHTML("afterbegin", icon(navigationIcons[i]));
+});
