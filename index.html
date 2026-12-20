@@ -695,8 +695,8 @@
         s.reviews
           .map((r) => "<p>★ " + r.stars + " " + esc(r.text) + "</p>")
           .join("") +
-        '</details>' + menuChoices(s.items) +
-        '</section><form onsubmit="event.preventDefault();buy(this)"><h2>تکمیل سفارش</h2><input readonly value="' +
+        '</details><div class="meal-search"><input type="search" aria-label="جست‌وجو در منو" placeholder="جست‌وجو در منو…" oninput="filterMeals(this.value)"></div><p id="no-meals" role="status" hidden>غذایی با این نام پیدا نشد.</p>' + menuChoices(s.items) +
+        '</section><form class="checkout" onsubmit="event.preventDefault();buy(this)"><h2>سبد خرید و تحویل</h2><input aria-label="شماره تماس" readonly value="' +
         (me?.phone || "") +
         '" id="phone"  placeholder="موبایل مثل 09123456789" pattern="09[0-9]{9}"><label for="address">نشانی تحویل</label><input maxlength="400" aria-required="true" aria-describedby="addressStatus" id="address" list="addresses" placeholder="نشانی کامل در ' +
         esc(s.city) +
@@ -713,7 +713,7 @@
         '<label for="addressDetails">توضیحات تکمیلی نشانی (اختیاری)</label>' +
         '<textarea id="addressDetails" rows="2" maxlength="300" placeholder="مثلاً پلاک ۱۲، ساختمان باران، طبقه دوم، واحد ۴، زنگ سمت راست"></textarea><p>ارسال با ' +
         courierName(s.courier) +
-        '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><button type="button" id="retryAddress" hidden>دریافت دوباره نشانی</button><div id="mapResult" aria-live="polite"></div><b id="fare"></b><label>روش پرداخت<select id="payment"><option value="cash">نقدی در محل</option>' +
+        '</p><div id="destination" class="geo"></div><button type="button" id="locate">موقعیت فعلی من</button><button type="button" id="retryAddress" hidden>دریافت دوباره نشانی</button><div id="mapResult" aria-live="polite"></div><b id="fare"></b><label class="pay-method">روش پرداخت<select id="payment"><option value="cash">نقدی در محل</option>' +
         (options.online
           ? '<option value="zibal">پرداخت آنلاین زیبال</option>'
           : "") +
@@ -724,7 +724,7 @@
         '</select></label><button class="on" disabled id="pay">سبد خالی</button></form>';
       app.insertAdjacentHTML(
         "beforeend",
-        '<button hidden id="cart" class="on" onclick="document.getElementById(&quot;pay&quot;).scrollIntoView({block:&quot;center&quot;})"></button>',
+        '<button hidden id="cart" class="on" onclick="document.getElementById(&quot;address&quot;).scrollIntoView({block:&quot;center&quot;})"></button>',
       );
       checkoutExtras();
       setupPromo();
@@ -1218,7 +1218,7 @@
         <div class="workspace">
           <div class="panel-top">
             <h2>${v ? "پنل فروشگاه" : "مدیریت " + esc(siteInfo.name)}</h2>
-            <button onclick="${v ? "logout()" : "home()"}">خروج از پنل</button>
+            <select id="jump" aria-label="دسترسی سریع به صفحات"><option value="">دسترسی سریع</option></select><button onclick="${v ? "logout()" : "home()"}">خروج از پنل</button>
           </div>
           <div class="page-strip">
             <div class="tools" role="navigation" aria-label="صفحات پنل" dir="rtl"></div>
@@ -1228,6 +1228,7 @@
           <div class="workbody">
             <div class="order-tools">
               <div class="row"><h2>سفارش‌ها</h2><button onclick="admin(vendor)">تازه‌سازی ↻</button></div>
+              <div id="order-shortcuts" aria-label="فیلتر سریع سفارش"></div>
               <div class="order-filters">
                 <input type="search" id="order-search" placeholder="جست‌وجوی کد، موبایل یا فروشگاه" oninput="filterOrders(1)">
                 <select id="order-status" aria-label="وضعیت سفارش" onchange="filterOrders(1)">
@@ -1269,6 +1270,19 @@
           ["history", "تاریخچه", logs],
         ]],
       );
+      const jump = el("jump");
+      for (const [id,label,action] of pages) {
+        if (Array.isArray(action)) {
+          const group = document.createElement("optgroup");
+          group.label = label;
+          for (const [sub,title] of action) group.append(new Option(title,sub));
+          jump.append(group);
+        } else jump.append(new Option(label,id));
+      }
+      jump.onchange = () => {
+        if (jump.value) openPage(jump.value);
+        jump.selectedIndex = 0;
+      };
       const strip = app.querySelector(".tools");
       function tab(target, name, label) {
         const button = document.createElement("button");
@@ -1382,6 +1396,21 @@
         const match = status === "active" ? !["تحویل","لغو"].includes(o.status) : !status || status === o.status;
         return match && [o.id, o.phone, o.shop].join(" ").includes(term);
       });
+      const shortcuts = el("order-shortcuts");
+      for (const value of ["", "جدید", "تأیید", "ارسال"]) {
+        let button = Array.from(shortcuts.children).find(b => b.dataset.status === value);
+        if (!button) {
+          button = document.createElement("button");
+          button.dataset.status = value;
+          button.onclick = () => {
+            el("order-status").value = value;
+            filterOrders(1);
+          };
+          shortcuts.append(button);
+        }
+        button.setAttribute("aria-pressed", String(value === status));
+        button.textContent = (value || "همه") + " · " + money(data.orders.filter(o => !value || o.status === value).length);
+      }
       const count = matches.length, size = 8, pages = Math.ceil(count / size);
       orderPage = Math.max(1, Math.min(page, pages));
       const visible = new Set(matches.slice((orderPage - 1) * size, orderPage * size));
@@ -1694,7 +1723,7 @@
       key = "";
       if (!token) {
         app.innerHTML =
-          '<section class="entry"><h2>ورود به سقز فود</h2><input id="mobile" type=tel placeholder="09123456789"><button id="send">ارسال کد</button><div id="check"></div></section>';
+          '<section class="entry"><h2>ورود به سقز فود</h2><label for="mobile">شماره موبایل</label><input id="mobile" dir="ltr" autocomplete="tel" type=tel placeholder="09123456789"><button id="send">ارسال کد</button><div id="check"></div></section>';
         el("send").onclick = async () => {
           const phone = el("mobile").value.trim();
           await api("otp", { phone });
@@ -1722,11 +1751,11 @@
       countInbox();
       shops = await api("menu");
       app.innerHTML =
-        "<section>" +
+        '<section class="profile"><div class="row"><h2>حساب من</h2><b dir="ltr">' +
         me.phone +
-        ' <button onclick="logout()">خروج</button><button onclick="threads()">پیام‌ها و تیکت‌ها</button><button onclick="inbox()">اعلان‌ها</button><button onclick="reservations(true)">رزروهای من</button><button onclick="club()">باشگاه و دعوت</button><button onclick="wallet()">کیف پول</button><button onclick="drivers()">پنل پیک</button><button id="vendor">' +
+        '</b><button onclick="logout()">خروج</button></div><div class="account-actions"><button onclick="threads()">پیام‌ها و تیکت‌ها</button><button onclick="inbox()">اعلان‌ها</button><button onclick="reservations(true)">رزروهای من</button><button onclick="club()">باشگاه و دعوت</button><button onclick="wallet()">کیف پول</button><button onclick="drivers()">پنل پیک</button><button id="vendor">' +
         (me.shops.length ? "پنل فروشگاه" : "ثبت فروشگاه") +
-        '</button><h3>نشانی‌ها</h3><textarea style="width:100%" rows=3 id="addr" placeholder="هر خط یک نشانی">' +
+        '</button></div><h3>نشانی‌ها</h3><textarea style="width:100%" rows=3 id="addr" placeholder="هر خط یک نشانی">' +
         esc(profile.addresses.join("\n")) +
         '</textarea><button id="save">ذخیره</button><button id="gps">افزودن موقعیت فعلی</button><h3>علاقه‌مندی‌ها</h3>' +
         shops

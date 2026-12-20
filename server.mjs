@@ -180,12 +180,12 @@ function collect(o, b) {
   return { collectedAt: new Date().toISOString(), collectedAmount: o.total };
 }
 
-const version = "0.9.11";
+const version = "0.10.0";
 save(
   "release",
   {
     id: version,
-    notes: "اعلان تغییر نسخه در دموی باز و بررسی خودکار هماهنگی دمو با سایت",
+    notes: "بازطراحی سایت و دمو، جست‌وجوی منو و دسترسی سریع در پنل",
   },
   "system",
 );

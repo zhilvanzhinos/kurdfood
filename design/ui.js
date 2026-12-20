@@ -66,11 +66,11 @@ async function storefront() {
     ]),
   ];
   app.innerHTML =
-    '<aside id="hero"></aside><div class="search">' +
+    '<div class="welcome"><aside id="hero"></aside><div class="search">' +
     icon("M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0") +
     '<input id="query" type="search" aria-label="جست‌وجوی غذا یا فروشگاه" placeholder="جست‌وجوی غذا یا فروشگاه در ' +
     esc(city) +
-    '" oninput="show()"></div><div id="cats">' +
+    '" oninput="show()"><button aria-label="نمایش نتایج" class="on" onclick="showResults()">←</button></div></div><div class="browse-title"><h2>چی میل داری؟</h2><button id="all-types" aria-expanded="false" onclick="expandTypes(this)">همه دسته‌ها</button></div><div id="cats">' +
     ["همه", ...cats]
       .map(
         (c, i) =>
@@ -84,9 +84,10 @@ async function storefront() {
           "</button>",
       )
       .join("") +
-    '</div><div class="now-bar"><button type="button" id="food-now" aria-pressed="false" onclick="toggleAvailable()">الان کی غذا داره؟</button><span id="now-count" aria-live="polite"></span></div><div class="row heading"><h2>فروشگاه‌های ' +
+    '</div><div class="filters"><div class="now-bar"><button type="button" id="food-now" aria-pressed="false" onclick="toggleAvailable()">الان کی غذا داره؟</button><span id="now-count" aria-live="polite"></span></div><div class="row heading"><h2>فروشگاه‌های ' +
     esc(city) +
-    '</h2><select aria-label="مرتب‌سازی فروشگاه‌ها" id="sort" onchange="sortShops()"><option value="">همه فروشگاه‌ها</option><option value="popular">محبوب‌ترین</option><option value="near">نزدیک‌ترین</option><option value="offer">تخفیف‌دار</option><option value="open">فقط باز</option></select></div><div id="grid"></div><section id="tracking"><input id="code" placeholder="کد پیگیری سفارش"><button onclick="track()">پیگیری سفارش</button><div id="state"></div></section>';
+    '</h2><select aria-label="مرتب‌سازی فروشگاه‌ها" id="sort" onchange="sortShops()"><option value="">همه فروشگاه‌ها</option><option value="popular">محبوب‌ترین</option><option value="near">نزدیک‌ترین</option><option value="offer">تخفیف‌دار</option><option value="open">فقط باز</option></select></div></div><div id="grid"></div><section id="tracking"><input id="code" placeholder="کد پیگیری سفارش"><button onclick="track()">پیگیری سفارش</button><div id="state"></div></section>';
+  el("query").onkeydown = event => { if (event.key === "Enter") showResults(); };
   el("code").onkeydown = event => { if (event.key === "Enter") track(); };
   el("cats").hidden = !cats.length;
   const banners = siteInfo.banners.length
@@ -170,9 +171,21 @@ async function storefront() {
     }, 6500);
   choose(el("cats").firstChild);
 }
+function showResults() {
+  el("query").blur();
+  document.querySelector(".filters").scrollIntoView({block:"start"});
+}
+function expandTypes(btn) {
+  const expanded = el("cats").classList.toggle("expanded");
+  btn.setAttribute("aria-expanded", String(expanded));
+  btn.textContent = expanded ? "بستن دسته‌ها" : "همه دسته‌ها";
+}
 function choose(btn) {
   category = btn.dataset.c;
-  for (const x of el("cats").children) x.classList.toggle("picked", btn === x);
+  for (const x of el("cats").children) {
+    x.classList.toggle("picked", btn === x);
+    x.setAttribute("aria-pressed", String(btn === x));
+  }
   show();
 }
 function sortShops() {
@@ -249,7 +262,7 @@ function show() {
         (x) =>
           '<article class="card"><div class="cover">' +
           (pic(x.image) || logo) +
-          '<span class="badge">' +
+          '<span class="badge' + (x.open && x.items.some(item => !item.sold) ? " ready" : "") + '">' +
           (featured(x) ? "ویژه • تبلیغ • " : "") +
           (x.open ? x.items.some(item => !item.sold) ? "باز" : "اتمام موجودی" : "بسته") +
           "</span>" +
@@ -1109,9 +1122,29 @@ function matchesType(store, type) {
   return type === actual || type === (knownType(store.category) || store.category) ||
     (type === "فست‌فود" && ["پیتزا","ساندویچ"].includes(actual));
 }
+function filterMeals(value) {
+  const term = normalizeFood(value);
+  let count = 0;
+  for (const meal of app.querySelectorAll(".meal")) {
+    meal.hidden = !normalizeFood(meal.querySelector("h3").textContent).includes(term);
+    if (!meal.hidden) count++;
+  }
+  el("no-meals").hidden = !!count;
+}
 function typeIcon(type) {
-  const symbol = ["🍽️","🍔","🍕","☕","🍰","🍦","🍲","🥪","🥐"][siteInfo.storeTypes.indexOf(type)];
-  return symbol ? '<span aria-hidden="true">' + symbol + '</span>' : logo;
+  const paths = [
+    "M2 3v6q0 3 3 3t3-3V3M5 3v18M20 3q-6 2-6 11h6m0-11v18",
+    "M3 10a9 7 0 0 1 18 0ZM2 14l4-1 4 2 4-2 4 2 4-1M3 17h18q0 4-4 4H7q-4 0-4-4ZM9 7h.2M14 6h.2",
+    "M3 4a18 18 0 0 1 17 17L3 21ZM3 8a14 14 0 0 1 13 13M7 14h.2M11 18h.2M6 18h.2",
+    "M3 8h14v5a7 6 0 0 1-14 0ZM17 9h2a3 3 0 0 1 0 6h-2M2 21h18M7 2v3M12 2v3",
+    "M3 20V10h18v10ZM3 14q3 4 6 0 3 4 6 0 3 4 6 0M12 10V7M12 2q-3 4 0 4t0-4",
+    "M6 11q-3-1-1-4a7 7 0 0 1 14 0q2 3-1 4ZM7 11l5 11 5-11M10 15l4 2",
+    "M2 11h20a10 9 0 0 1-20 0ZM8 21h8M8 3q-2 2 0 4M13 3q-2 2 0 4M18 3q-2 2 0 4",
+    "M2 15L15 4l7 11ZM2 15v4h20v-4M10 15l3 3 3-3",
+    "M5 19a4 4 0 0 1 0-7L14 4q6-4 8 3 0 2-2 4L11 20q-4 3-6-1ZM8 10l3 3M12 7l3 3M16 4l3 3",
+  ];
+  const path = paths[siteInfo.storeTypes.indexOf(type)];
+  return path ? icon(path) : logo;
 }
 function typeSelector(shop = {}) {
   return '<label>نوع فعالیت<select name="storeType">' + siteInfo.storeTypes.map(type =>
